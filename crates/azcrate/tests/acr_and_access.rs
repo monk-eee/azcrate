@@ -469,7 +469,7 @@ fn jwks_url_auto_refreshes_across_key_rotation_without_restart() -> Result<(), A
             clock.clone(),
         );
 
-        let jwks_doc = Arc::new(std::sync::RwLock::new(issuer1.jwks()));
+        let jwks_doc = Arc::new(std::sync::RwLock::new(issuer1.jwks().to_string()));
         let jwks_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let jwks_addr = jwks_listener.local_addr()?;
         let jwks_shutdown = Shutdown::new();
@@ -546,7 +546,7 @@ fn jwks_url_auto_refreshes_across_key_rotation_without_restart() -> Result<(), A
         assert_eq!(client1.check_v2().await?, StatusCode::OK);
 
         // Rotate mock Azguard JWKS to key 2 without restarting Azcrate.
-        *jwks_doc.write().expect("jwks write") = issuer2.jwks();
+        *jwks_doc.write().expect("jwks write") = issuer2.jwks().to_string();
 
         let tok2 = issuer2.mint(&MintRequest {
             audience: "https://containerregistry.azure.net".to_owned(),
