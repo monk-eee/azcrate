@@ -477,7 +477,10 @@ fn jwks_url_auto_refreshes_across_key_rotation_without_restart() -> Result<(), A
             axum::extract::State(doc): axum::extract::State<Arc<std::sync::RwLock<String>>>,
         ) -> axum::response::Response {
             use axum::response::IntoResponse as _;
-            let body = doc.read().expect("jwks read").clone();
+            let body = doc
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
             (
                 axum::http::StatusCode::OK,
                 [(axum::http::header::CONTENT_TYPE, "application/json")],
@@ -496,8 +499,7 @@ fn jwks_url_auto_refreshes_across_key_rotation_without_restart() -> Result<(), A
         ));
 
         let jwks_uri =
-            azuniverse_http::Uri::try_from(format!("http://{jwks_addr}/discovery/v2.0/keys"))
-                .expect("jwks uri");
+            azuniverse_http::Uri::try_from(format!("http://{jwks_addr}/discovery/v2.0/keys"))?;
         let remote_opts = RemoteJwksOptions {
             miss_interval: Duration::ZERO,
             ..RemoteJwksOptions::default()
@@ -546,7 +548,9 @@ fn jwks_url_auto_refreshes_across_key_rotation_without_restart() -> Result<(), A
         assert_eq!(client1.check_v2().await?, StatusCode::OK);
 
         // Rotate mock Azguard JWKS to key 2 without restarting Azcrate.
-        *jwks_doc.write().expect("jwks write") = issuer2.jwks().to_string();
+        *jwks_doc
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = issuer2.jwks().to_string();
 
         let tok2 = issuer2.mint(&MintRequest {
             audience: "https://containerregistry.azure.net".to_owned(),
@@ -571,11 +575,12 @@ fn jwks_url_auto_refreshes_across_key_rotation_without_restart() -> Result<(), A
 
 #[test]
 fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), AppError> {
+    type RecordedEvent = (String, String, Option<String>, String);
     let boot = BootOptions::new("host-discovery");
     block_on_with(&boot, |_| async {
         let backend = common::MockOciBackend::start().await?;
 
-        let events: Arc<std::sync::Mutex<Vec<(String, String, Option<String>, String)>>> =
+        let events: Arc<std::sync::Mutex<Vec<RecordedEvent>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let host_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let host_addr = host_listener.local_addr()?;
@@ -592,12 +597,15 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
                                 .get("x-azuniverse-ui")
                                 .and_then(|v| v.to_str().ok())
                                 .map(str::to_owned);
-                            events.lock().expect("lock").push((
-                                "POST".to_owned(),
-                                "/discovery/register".to_owned(),
-                                hdr,
-                                body,
-                            ));
+                            events
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .push((
+                                    "POST".to_owned(),
+                                    "/discovery/register".to_owned(),
+                                    hdr,
+                                    body,
+                                ));
                             axum::http::StatusCode::NO_CONTENT
                         }
                     }
@@ -615,12 +623,15 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
                                 .get("x-azuniverse-ui")
                                 .and_then(|v| v.to_str().ok())
                                 .map(str::to_owned);
-                            events.lock().expect("lock").push((
-                                "DELETE".to_owned(),
-                                format!("/discovery/register/{name}"),
-                                hdr,
-                                String::new(),
-                            ));
+                            events
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .push((
+                                    "DELETE".to_owned(),
+                                    format!("/discovery/register/{name}"),
+                                    hdr,
+                                    String::new(),
+                                ));
                             axum::http::StatusCode::NO_CONTENT
                         }
                     }
@@ -637,7 +648,9 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
         let server = start_server(opts, Shutdown::new()).await?;
 
         {
-            let recorded = events.lock().expect("lock");
+            let recorded = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             assert_eq!(recorded.len(), 1);
             assert_eq!(recorded[0].0, "POST");
             assert_eq!(recorded[0].1, "/discovery/register");
@@ -651,7 +664,9 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
         server.stop().await;
 
         {
-            let recorded = events.lock().expect("lock");
+            let recorded = events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             assert_eq!(recorded.len(), 2);
             assert_eq!(recorded[1].0, "DELETE");
             assert_eq!(recorded[1].1, "/discovery/register/azcrate");
