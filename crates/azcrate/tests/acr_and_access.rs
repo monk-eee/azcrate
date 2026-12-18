@@ -482,8 +482,8 @@ fn jwks_url_auto_refreshes_across_key_rotation_without_restart() -> Result<(), A
                     async move {
                         let body = doc.read().expect("jwks read").clone();
                         (
-                            StatusCode::OK,
-                            [(header::CONTENT_TYPE, "application/json")],
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "application/json")],
                             body,
                         )
                     }
@@ -586,7 +586,7 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
                 "/discovery/register",
                 axum::routing::post({
                     let events = Arc::clone(&events);
-                    move |headers: HeaderMap, body: String| {
+                    move |headers: axum::http::HeaderMap, body: String| {
                         let events = Arc::clone(&events);
                         async move {
                             let hdr = headers
@@ -599,7 +599,7 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
                                 hdr,
                                 body,
                             ));
-                            StatusCode::NO_CONTENT
+                            axum::http::StatusCode::NO_CONTENT
                         }
                     }
                 }),
@@ -609,7 +609,7 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
                 axum::routing::delete({
                     let events = Arc::clone(&events);
                     move |axum::extract::Path(name): axum::extract::Path<String>,
-                          headers: HeaderMap| {
+                          headers: axum::http::HeaderMap| {
                         let events = Arc::clone(&events);
                         async move {
                             let hdr = headers
@@ -622,7 +622,7 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
                                 hdr,
                                 String::new(),
                             ));
-                            StatusCode::NO_CONTENT
+                            axum::http::StatusCode::NO_CONTENT
                         }
                     }
                 }),
