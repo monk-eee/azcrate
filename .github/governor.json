@@ -1,0 +1,18 @@
+{
+  "base": "main",
+  "hotspot_lines": 1000,
+  "extra_checks": [
+    {
+      "name": "public-docs",
+      "command": ["python", "scripts/audit-docs.py"]
+    },
+    {
+      "name": "source-size",
+      "command": ["python", "scripts/audit-file-size.py"]
+    },
+    {
+      "name": "crate-packages",
+      "command": ["python", "scripts/audit-packages.py"]
+    }
+  ]
+}
