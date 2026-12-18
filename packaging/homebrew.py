@@ -17,7 +17,7 @@ else:
     import release
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_REPO = "monk-eee/Azcrate"
+DEFAULT_REPO = "monk-eee/azcrate"
 SEMVER = release.SEMVER
 GITHUB_REPO = re.compile(
     r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?/[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
@@ -53,7 +53,7 @@ def load_package_metadata(root: Path | None = None) -> tuple[str, str]:
     workspace_root = ROOT if root is None else Path(root)
     with (workspace_root / "Cargo.toml").open("rb") as root_manifest:
         workspace_pkg = tomllib.load(root_manifest)["workspace"]["package"]
-    with (workspace_root / "crates" / "Azcrate" / "Cargo.toml").open("rb") as bin_manifest:
+    with (workspace_root / "crates" / "azcrate" / "Cargo.toml").open("rb") as bin_manifest:
         bin_pkg = tomllib.load(bin_manifest)["package"]
 
     description = bin_pkg.get("description")
@@ -64,7 +64,7 @@ def load_package_metadata(root: Path | None = None) -> tuple[str, str]:
         license_expr = workspace_pkg.get("license")
 
     if not isinstance(description, str) or not description.strip():
-        raise ValueError("crates/Azcrate/Cargo.toml package.description must be a non-empty string")
+        raise ValueError("crates/azcrate/Cargo.toml package.description must be a non-empty string")
     if not isinstance(license_expr, str) or not license_expr.strip():
         raise ValueError("Cargo.toml workspace.package.license must be a non-empty string")
     return description.strip(), license_expr.strip()
@@ -165,11 +165,11 @@ def render_formula(
     lines.extend(
         [
             "  def install",
-            '    bin.install "Azcrate"',
+            '    bin.install "azcrate"',
             "  end",
             "",
             "  test do",
-            '    assert_match "Azcrate #{version}", shell_output("#{bin}/Azcrate --version")',
+            '    assert_match "azcrate #{version}", shell_output("#{bin}/azcrate --version")',
             "  end",
             "end",
             "",
@@ -185,7 +185,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--version", help="Release version or tag (e.g. v0.1.0 or 0.1.0).")
     parser.add_argument("--checksums", type=Path, required=True, help="Path to SHA256SUMS.")
     parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub owner/repo.")
-    parser.add_argument("--output", type=Path, help="Output path for Azcrate.rb.")
+    parser.add_argument("--output", type=Path, help="Output path for azcrate.rb.")
     args = parser.parse_args(argv)
     try:
         release_version = parse_version(args.version)

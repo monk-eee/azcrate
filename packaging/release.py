@@ -35,7 +35,7 @@ TARGETS = (
 
 
 def _is_internal_crate(name: str) -> bool:
-    return name == "Azcrate" or name.startswith("Azcrate-")
+    return name == "azcrate" or name.startswith("azcrate-")
 
 
 def _check_dependency_table(
@@ -117,7 +117,7 @@ def archive_name(release_version: str, target: str) -> str:
     if target not in TARGETS:
         raise ValueError(f"unsupported release target: {target!r}")
     suffix = "zip" if target.endswith("-windows-msvc") else "tar.gz"
-    return f"Azcrate-{release_version}-{target}.{suffix}"
+    return f"azcrate-{release_version}-{target}.{suffix}"
 
 
 def _require_regular_file(path: Path, label: str) -> Path:
@@ -144,7 +144,7 @@ def make_archive(
 
     windows = target.endswith("-windows-msvc")
     entries = [
-        ("Azcrate.exe" if windows else "Azcrate", binary_path, 0o755),
+        ("azcrate.exe" if windows else "azcrate", binary_path, 0o755),
         ("LICENSE-MIT", mit_path, 0o644),
         ("LICENSE-APACHE", apache_path, 0o644),
     ]
@@ -184,8 +184,8 @@ def expected_assets(release_version: str) -> set[str]:
     assets = {archive_name(release_version, target) for target in TARGETS}
     assets.update(
         {
-            f"Azcrate-{release_version}-src.tar.gz",
-            f"Azcrate-{release_version}-cargo.spdx.json",
+            f"azcrate-{release_version}-src.tar.gz",
+            f"azcrate-{release_version}-cargo.spdx.json",
             "LICENSE-MIT",
             "LICENSE-APACHE",
         }
@@ -248,7 +248,7 @@ def write_checksums(
             f"unexpected {sorted(actual - expected)}"
         )
 
-    sbom_name = f"Azcrate-{release_version}-cargo.spdx.json"
+    sbom_name = f"azcrate-{release_version}-cargo.spdx.json"
     check_cargo_inventory(dist_dir / sbom_name, root=root)
 
     checksums_path = dist_dir / "SHA256SUMS"

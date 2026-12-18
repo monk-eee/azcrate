@@ -27,23 +27,23 @@ class PackagingTests(unittest.TestCase):
         ver = release.version()
         with tempfile.TemporaryDirectory() as tmp:
             dist = Path(tmp) / "dist"
-            fake_bin = Path(tmp) / "Azcrate-bin"
-            fake_bin.write_bytes(b"#!/bin/sh\necho Azcrate\n")
+            fake_bin = Path(tmp) / "azcrate-bin"
+            fake_bin.write_bytes(b"#!/bin/sh\necho azcrate\n")
 
             for target in release.TARGETS:
                 archive = release.make_archive(fake_bin, target, ver, dist)
                 if target.endswith("-windows-msvc"):
                     with zipfile.ZipFile(archive) as zf:
                         self.assertEqual(
-                            set(zf.namelist()), {"Azcrate.exe", "LICENSE-MIT", "LICENSE-APACHE"}
+                            set(zf.namelist()), {"azcrate.exe", "LICENSE-MIT", "LICENSE-APACHE"}
                         )
                 else:
                     with tarfile.open(archive, "r:gz") as tf:
                         self.assertEqual(
-                            set(tf.getnames()), {"Azcrate", "LICENSE-MIT", "LICENSE-APACHE"}
+                            set(tf.getnames()), {"azcrate", "LICENSE-MIT", "LICENSE-APACHE"}
                         )
 
-            (dist / f"Azcrate-{ver}-src.tar.gz").write_bytes(b"src")
+            (dist / f"azcrate-{ver}-src.tar.gz").write_bytes(b"src")
             (dist / "LICENSE-MIT").write_bytes((release.ROOT / "LICENSE-MIT").read_bytes())
             (dist / "LICENSE-APACHE").write_bytes((release.ROOT / "LICENSE-APACHE").read_bytes())
 
@@ -70,19 +70,19 @@ class PackagingTests(unittest.TestCase):
                     for p in locked
                 ],
             }
-            (dist / f"Azcrate-{ver}-cargo.spdx.json").write_text(
+            (dist / f"azcrate-{ver}-cargo.spdx.json").write_text(
                 json.dumps(sbom), encoding="utf-8"
             )
 
             sums = release.write_checksums(ver, dist)
             parsed = homebrew.parse_checksums(sums)
-            formula = homebrew.render_formula(ver, parsed, "monk-eee/Azcrate")
+            formula = homebrew.render_formula(ver, parsed, "monk-eee/azcrate")
             self.assertIn("class Azcrate < Formula", formula)
             self.assertNotIn("  version ", formula)
-            self.assertIn('bin.install "Azcrate"', formula)
+            self.assertIn('bin.install "azcrate"', formula)
             self.assertIn('license any_of: ["MIT", "Apache-2.0"]', formula)
-            self.assertIn(f"Azcrate-{ver}-aarch64-apple-darwin.tar.gz", formula)
-            self.assertIn(f"Azcrate-{ver}-x86_64-unknown-linux-gnu.tar.gz", formula)
+            self.assertIn(f"azcrate-{ver}-aarch64-apple-darwin.tar.gz", formula)
+            self.assertIn(f"azcrate-{ver}-x86_64-unknown-linux-gnu.tar.gz", formula)
 
 
 if __name__ == "__main__":

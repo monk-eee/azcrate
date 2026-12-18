@@ -74,7 +74,7 @@ jobs:
     env:
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
       RELEASE_TARGET: ${{ matrix.target }}
-      RELEASE_BINARY: ${{ format('target/{0}/release/Azcrate{1}', matrix.target, endsWith(matrix.target, '-windows-msvc') && '.exe' || '') }}
+      RELEASE_BINARY: ${{ format('target/{0}/release/azcrate{1}', matrix.target, endsWith(matrix.target, '-windows-msvc') && '.exe' || '') }}
       RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -84,13 +84,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: rustup target add ${{ matrix.target }}
-      - run: cargo build --locked --release -p Azcrate --bin Azcrate --target ${{ matrix.target }}
+      - run: cargo build --locked --release -p azcrate --bin azcrate --target ${{ matrix.target }}
       - name: Smoke-test the native binary
         shell: bash
         run: |
           set -euo pipefail
           actual=$("$RELEASE_BINARY" --version | tr -d '\r')
-          expected="Azcrate ${RELEASE_VERSION}"
+          expected="azcrate ${RELEASE_VERSION}"
           if [[ "$actual" != "$expected" ]]; then
             echo "expected '$expected', got '$actual'" >&2
             exit 1
@@ -123,14 +123,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git archive --format=tar.gz --prefix="Azcrate-${RELEASE_VERSION}/" -o "dist/Azcrate-${RELEASE_VERSION}-src.tar.gz" HEAD
+          git archive --format=tar.gz --prefix="azcrate-${RELEASE_VERSION}/" -o "dist/azcrate-${RELEASE_VERSION}-src.tar.gz" HEAD
           cp LICENSE-MIT LICENSE-APACHE dist/
       - name: Generate Cargo workspace SPDX SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56
         with:
           file: Cargo.lock
           format: spdx-json
-          output-file: dist/Azcrate-${{ env.RELEASE_VERSION }}-cargo.spdx.json
+          output-file: dist/azcrate-${{ env.RELEASE_VERSION }}-cargo.spdx.json
           upload-artifact: false
           upload-release-assets: false
       - name: Verify release assets, SPDX SBOM inventory, and write SHA256SUMS
@@ -143,7 +143,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 packaging/homebrew.py --version "v${RELEASE_VERSION}" --checksums dist/SHA256SUMS --repo "${GITHUB_REPOSITORY}" --output dist/Azcrate.rb
+          python3 packaging/homebrew.py --version "v${RELEASE_VERSION}" --checksums dist/SHA256SUMS --repo "${GITHUB_REPOSITORY}" --output dist/azcrate.rb
       - name: Extract curated release notes from CHANGELOG.md
         shell: bash
         run: |

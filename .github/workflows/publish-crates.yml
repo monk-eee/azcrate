@@ -91,7 +91,7 @@ jobs:
           fi
 
           stage1=(azcrate-oci)
-          stage2=(Azcrate)
+          stage2=(azcrate)
 
           is_indexed() {
             local crate="$1"
@@ -99,7 +99,7 @@ jobs:
             local p1="${crate:0:2}"
             local p2="${crate:2:2}"
             local url="https://index.crates.io/${p1}/${p2}/${crate}"
-            curl -sfSL -A "Azcrate-release (https://github.com/monk-eee/Azcrate)" "$url" \
+            curl -sfSL -A "azcrate-release (https://github.com/monk-eee/azcrate)" "$url" \
               | grep -Fq "\"vers\":\"${ver}\""
           }
 
