@@ -80,7 +80,7 @@ Every port can be overridden via CLI flags (`--port`, `--admin-port`). Tests alw
 | Crate | Responsibility |
 | --- | --- |
 | [`azcrate-oci`](crates/azcrate-oci/README.md) | Transport-independent (`axum`/`tokio`-free), zero-`unsafe` OCI/ACR protocol contracts, URL rewriting, seed schema, access classification, and container ownership validation |
-| [`azcrate`](crates/azcrate/README.md) | Streaming OCI/ACR facade binary and library on `azuniverse-* =0.2.1` (`arty`, ring-only TLS, faults, identity, bounded seeding, and optional `up`/`down` launcher) |
+| [`azcrate`](crates/azcrate/README.md) | Streaming OCI/ACR facade binary and library on `azuniverse-* =0.3.0` (`arty`, ring-only TLS, faults, identity, bounded seeding, and optional `up`/`down` launcher) |
 
 ## Run checks locally
 

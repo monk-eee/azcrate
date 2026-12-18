@@ -14,7 +14,7 @@ transport, ACR wire contracts, seeding, identity, or launcher ownership rules.
 
 - Dependencies point strictly downward: `azcrate` -> `azcrate-oci`
   (transport-independent, no `axum`/`tokio`) and `azcrate` -> `azuniverse-*`.
-- Call published `azuniverse-*` (`=0.2.1`) crates directly (`azuniverse_runtime::boot`,
+- Call published `azuniverse-*` (`=0.3.0`) crates directly (`azuniverse_runtime::boot`,
   `azuniverse_runtime::serve_arty`, `azuniverse_clock`, `azuniverse_faults`,
   `azuniverse_identity`, `azuniverse_seed`, `azuniverse_tls`, `azuniverse_trace`).
   Do not add thin wrapper layers.
