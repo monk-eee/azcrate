@@ -10,7 +10,7 @@ use azcrate_oci::access::{AccessOperation, RegistryRole, classify_operation, is_
 use azcrate_oci::oci::OciErrorEnvelope;
 use azuniverse_clock::TestClock;
 use azuniverse_faults::{Faults, RuleSpec};
-use azuniverse_identity::{Validator, bearer};
+use azuniverse_identity::{RemoteJwksValidator, Validator, bearer};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
@@ -55,6 +55,15 @@ impl std::fmt::Debug for BasicCredential {
     }
 }
 
+/// Bearer JWT validator backing `--auth jwks` (static `--jwks-file` or live auto-refreshing `--jwks-url`).
+#[derive(Clone)]
+pub enum BearerValidator {
+    /// Static JWKS loaded once from `--jwks-file`.
+    Static(Arc<Validator>),
+    /// Live JWKS fetched and auto-refreshed across key rotations from `--jwks-url`.
+    Remote(Arc<RemoteJwksValidator>),
+}
+
 /// Active data-plane access control policy.
 #[derive(Clone, Default)]
 pub enum AccessPolicy {
@@ -64,7 +73,7 @@ pub enum AccessPolicy {
     /// Opt-in local Basic and/or Bearer JWKS (Azguard) authorization with reader/writer RBAC.
     Enforced {
         basic_users: Vec<BasicCredential>,
-        bearer_validator: Option<Arc<Validator>>,
+        bearer_validator: Option<BearerValidator>,
         realm: String,
     },
 }
@@ -74,7 +83,7 @@ impl AccessPolicy {
     ///
     /// Returns `Ok(())` when permitted, or a ready-to-send OCI `401`/`403` error response
     /// with `WWW-Authenticate` and zero leaked credential material.
-    pub fn authorize(
+    pub async fn authorize(
         &self,
         method: &Method,
         path: &str,
@@ -109,7 +118,11 @@ impl AccessPolicy {
                     "bearer authentication is not enabled",
                 )));
             };
-            let principal = validator.validate(token).map_err(|_| {
+            let principal = match validator {
+                BearerValidator::Static(v) => v.validate(token),
+                BearerValidator::Remote(v) => v.validate(token).await,
+            }
+            .map_err(|_| {
                 Box::new(unauthorized_response(
                     realm,
                     "invalid or expired bearer token",

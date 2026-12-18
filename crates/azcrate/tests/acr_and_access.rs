@@ -8,7 +8,7 @@
 
 mod common;
 
-use azcrate::access::{AccessPolicy, BasicCredential};
+use azcrate::access::{AccessPolicy, BasicCredential, BearerValidator};
 use azcrate::oci_client::OciClient;
 use azcrate::upstream::{DEFAULT_HEADER_TIMEOUT, UpstreamClient};
 use azcrate::{ServerOptions, start_server};
@@ -18,8 +18,8 @@ use azcrate_oci::seed::{EMPTY_CONFIG_BYTES, build_oci_artifact_manifest};
 use azuniverse_clock::TestClock;
 use azuniverse_faults::{Faults, RuleSpec};
 use azuniverse_identity::{
-    ClientPolicy, IssuerConfig, LocalIssuer, MintRequest, SigningKey, ValidationMode, Validator,
-    ValidatorConfig,
+    ClientPolicy, IssuerConfig, JwksCache, LocalIssuer, MintRequest, RemoteJwksOptions,
+    RemoteJwksValidator, SigningKey, ValidationMode, Validator, ValidatorConfig,
 };
 use azuniverse_runtime::Shutdown;
 use azuniverse_runtime::boot::{BootOptions, block_on_with};
@@ -333,7 +333,7 @@ fn opt_in_local_identity_enforces_reader_writer_rbac_and_clock_expiry_without_lo
                 BasicCredential::new("reader-user", "secret-reader-pw", RegistryRole::Reader),
                 BasicCredential::new("writer-user", "secret-writer-pw", RegistryRole::Writer),
             ],
-            bearer_validator: Some(validator),
+            bearer_validator: Some(BearerValidator::Static(validator)),
             realm: "azcrate".to_owned(),
         };
 
@@ -431,6 +431,239 @@ fn opt_in_local_identity_enforces_reader_writer_rbac_and_clock_expiry_without_lo
         assert!(backend.leaked_credentials().is_empty());
 
         server.stop().await;
+        backend.stop().await;
+        Ok::<(), AppError>(())
+    })?
+}
+
+#[test]
+fn jwks_url_auto_refreshes_across_key_rotation_without_restart() -> Result<(), AppError> {
+    let boot = BootOptions::new("jwks-url-rotation");
+    block_on_with(&boot, |_| async {
+        let backend = common::MockOciBackend::start().await?;
+        let base_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
+        let clock = Arc::new(TestClock::frozen(base_time));
+
+        let (key1, _) = SigningKey::generate()?;
+        let issuer1 = LocalIssuer::new(
+            key1,
+            IssuerConfig {
+                base_url: "https://azguard.local".to_owned(),
+                tenant: "tenant".to_owned(),
+                token_ttl: Duration::from_secs(300),
+                clients: ClientPolicy::AnyClient,
+                managed_identity: None,
+            },
+            clock.clone(),
+        );
+        let (key2, _) = SigningKey::generate()?;
+        let issuer2 = LocalIssuer::new(
+            key2,
+            IssuerConfig {
+                base_url: "https://azguard.local".to_owned(),
+                tenant: "tenant".to_owned(),
+                token_ttl: Duration::from_secs(300),
+                clients: ClientPolicy::AnyClient,
+                managed_identity: None,
+            },
+            clock.clone(),
+        );
+
+        let jwks_doc = Arc::new(std::sync::RwLock::new(
+            String::from_utf8(issuer1.jwks()).expect("valid jwks json"),
+        ));
+        let jwks_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let jwks_addr = jwks_listener.local_addr()?;
+        let jwks_shutdown = Shutdown::new();
+        let jwks_router = axum::Router::new().route(
+            "/discovery/v2.0/keys",
+            axum::routing::get({
+                let doc = Arc::clone(&jwks_doc);
+                move || {
+                    let doc = Arc::clone(&doc);
+                    async move {
+                        let body = doc.read().expect("jwks read").clone();
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            body,
+                        )
+                    }
+                }
+            }),
+        );
+        let jwks_task = azuniverse_runtime::exec::spawn(azuniverse_runtime::serve_arty(
+            jwks_listener,
+            jwks_router,
+            jwks_shutdown.clone(),
+        ));
+
+        let jwks_uri =
+            azuniverse_http::Uri::try_from(format!("http://{jwks_addr}/discovery/v2.0/keys"))
+                .expect("jwks uri");
+        let remote_opts = RemoteJwksOptions {
+            min_refresh_interval: Duration::ZERO,
+            ..RemoteJwksOptions::default()
+        };
+        let http_clock = tick::Clock::new_tokio();
+        let http_client = azuniverse_http::client(&http_clock, remote_opts.attempt_timeout)?;
+        let cache = Arc::new(JwksCache::new(
+            http_client,
+            jwks_uri,
+            http_clock,
+            remote_opts,
+        )?);
+        let remote = Arc::new(RemoteJwksValidator::new(
+            ValidatorConfig {
+                mode: ValidationMode::Jwks,
+                issuers: vec![issuer1.issuer()],
+                audiences: vec!["https://containerregistry.azure.net".to_owned()],
+                tolerance: Duration::from_secs(0),
+                ..ValidatorConfig::default()
+            },
+            cache,
+            clock.clone(),
+        )?);
+
+        let mut opts = ServerOptions::ephemeral_http(backend.origin.clone());
+        opts.clock = clock.clone();
+        opts.access = AccessPolicy::Enforced {
+            basic_users: Vec::new(),
+            bearer_validator: Some(BearerValidator::Remote(remote)),
+            realm: "azcrate".to_owned(),
+        };
+        let server = start_server(opts, Shutdown::new()).await?;
+
+        // Key 1 token succeeds via initial remote JWKS fetch.
+        let tok1 = issuer1.mint(&MintRequest {
+            audience: "https://containerregistry.azure.net".to_owned(),
+            object_id: "reader-1".to_owned(),
+            roles: vec!["AcrPull".to_owned()],
+            ..MintRequest::default()
+        })?;
+        let client1 = OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?
+            .with_authorization(HeaderValue::from_str(&format!(
+                "Bearer {}",
+                tok1.access_token
+            ))?);
+        assert_eq!(client1.check_v2().await?, StatusCode::OK);
+
+        // Rotate mock Azguard JWKS to key 2 without restarting Azcrate.
+        *jwks_doc.write().expect("jwks write") =
+            String::from_utf8(issuer2.jwks()).expect("valid jwks json");
+
+        let tok2 = issuer2.mint(&MintRequest {
+            audience: "https://containerregistry.azure.net".to_owned(),
+            object_id: "reader-2".to_owned(),
+            roles: vec!["AcrPull".to_owned()],
+            ..MintRequest::default()
+        })?;
+        let client2 = OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?
+            .with_authorization(HeaderValue::from_str(&format!(
+                "Bearer {}",
+                tok2.access_token
+            ))?);
+        assert_eq!(client2.check_v2().await?, StatusCode::OK);
+
+        server.stop().await;
+        jwks_shutdown.trigger();
+        let _ = jwks_task.await;
+        backend.stop().await;
+        Ok::<(), AppError>(())
+    })?
+}
+
+#[test]
+fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), AppError> {
+    let boot = BootOptions::new("host-discovery");
+    block_on_with(&boot, |_| async {
+        let backend = common::MockOciBackend::start().await?;
+
+        let events: Arc<std::sync::Mutex<Vec<(String, String, Option<String>, String)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let host_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let host_addr = host_listener.local_addr()?;
+        let host_shutdown = Shutdown::new();
+        let host_router = axum::Router::new()
+            .route(
+                "/discovery/register",
+                axum::routing::post({
+                    let events = Arc::clone(&events);
+                    move |headers: HeaderMap, body: String| {
+                        let events = Arc::clone(&events);
+                        async move {
+                            let hdr = headers
+                                .get("x-azuniverse-ui")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_owned);
+                            events.lock().expect("lock").push((
+                                "POST".to_owned(),
+                                "/discovery/register".to_owned(),
+                                hdr,
+                                body,
+                            ));
+                            StatusCode::NO_CONTENT
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/discovery/register/{name}",
+                axum::routing::delete({
+                    let events = Arc::clone(&events);
+                    move |axum::extract::Path(name): axum::extract::Path<String>,
+                          headers: HeaderMap| {
+                        let events = Arc::clone(&events);
+                        async move {
+                            let hdr = headers
+                                .get("x-azuniverse-ui")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_owned);
+                            events.lock().expect("lock").push((
+                                "DELETE".to_owned(),
+                                format!("/discovery/register/{name}"),
+                                hdr,
+                                String::new(),
+                            ));
+                            StatusCode::NO_CONTENT
+                        }
+                    }
+                }),
+            );
+        let host_task = azuniverse_runtime::exec::spawn(azuniverse_runtime::serve_arty(
+            host_listener,
+            host_router,
+            host_shutdown.clone(),
+        ));
+
+        let mut opts = ServerOptions::ephemeral_http(backend.origin.clone());
+        opts.host_admin_url = Some(format!("http://{host_addr}"));
+        let server = start_server(opts, Shutdown::new()).await?;
+
+        {
+            let recorded = events.lock().expect("lock");
+            assert_eq!(recorded.len(), 1);
+            assert_eq!(recorded[0].0, "POST");
+            assert_eq!(recorded[0].1, "/discovery/register");
+            assert_eq!(recorded[0].2.as_deref(), Some("1"));
+            let payload: serde_json::Value = serde_json::from_str(&recorded[0].3)?;
+            assert_eq!(payload["name"], "azcrate");
+            assert_eq!(payload["endpoints"][0]["name"], "registry");
+            assert_eq!(payload["endpoints"][0]["port"], server.data_addr.port());
+        }
+
+        server.stop().await;
+
+        {
+            let recorded = events.lock().expect("lock");
+            assert_eq!(recorded.len(), 2);
+            assert_eq!(recorded[1].0, "DELETE");
+            assert_eq!(recorded[1].1, "/discovery/register/azcrate");
+            assert_eq!(recorded[1].2.as_deref(), Some("1"));
+        }
+
+        host_shutdown.trigger();
+        let _ = host_task.await;
         backend.stop().await;
         Ok::<(), AppError>(())
     })?

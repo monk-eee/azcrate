@@ -72,7 +72,7 @@ pub async fn dispatch(State(state): State<Arc<ProxyState>>, req: Request<Body>) 
     state.metrics.inc_in_flight();
 
     // 1. Access control (anonymous by default; opt-in Basic / Azguard JWKS).
-    if let Err(denied) = state.access.authorize(&method, &path, req.headers()) {
+    if let Err(denied) = state.access.authorize(&method, &path, req.headers()).await {
         let mut resp = *denied;
         attach_request_id(resp.headers_mut(), &request_id);
         state.metrics.dec_in_flight();
