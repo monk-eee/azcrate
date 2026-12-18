@@ -18,7 +18,7 @@ Azcrate delegates content-addressed storage, upload sessions, and garbage collec
 
 ## Status
 
-**[`v0.1.1`](https://github.com/monk-eee/azcrate/releases/tag/v0.1.1) published (`azcrate-oci` and `azcrate` on [crates.io](https://crates.io/crates/azcrate), Homebrew `monk-eee/tap/azcrate`, and 6 signed native binaries on GitHub Releases).**
+**[`v0.1.2`](https://github.com/monk-eee/azcrate/releases/tag/v0.1.2) published (`azcrate-oci` and `azcrate` on [crates.io](https://crates.io/crates/azcrate), Homebrew `monk-eee/tap/azcrate`, multi-arch `ghcr.io/monk-eee/azcrate`, and 6 signed native binaries on GitHub Releases).**
 
 - **Control experiment verified**: CNCF Distribution `3.0.0` (`docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e`) passed live ORAS `v1.2.3` push, tag-to-digest resolution, tag move + immutable old-digest pull, nested repositories, and negative checks. See the [control experiment report](docs/control-experiment.md).
 - **Streaming OCI Distribution v2 facade**: Zero full-layer buffering between Axum and Hyper on `arty` workers. Measured **2–3 MiB RSS delta** while streaming a 256 MiB layer (budget: `< 64 MiB`). Preserves raw paths, opaque upload query state, `Range` (`206`/`416`), `ETag`, `Docker-Content-Digest`, `HEAD` semantics, and negotiated media types; strips hop-by-hop headers and client credentials; rewrites only backend-owned `Location`/`Link` URLs.
@@ -30,12 +30,14 @@ Azcrate delegates content-addressed storage, upload sessions, and garbage collec
 
 ## Quick start
 
-Install via Homebrew or crates.io:
+Install via Homebrew, crates.io, or GHCR:
 
 ```sh
 brew install monk-eee/tap/azcrate
 # or
 cargo install azcrate --locked
+# or multi-arch distroless container (fronting a private Distribution backend)
+docker run --rm -p 127.0.0.1:10060:10060 -p 127.0.0.1:10061:10061 ghcr.io/monk-eee/azcrate:0.1.2 serve --registry http://host.docker.internal:5000 --bind 0.0.0.0
 ```
 
 Run `azcrate serve` against an existing private Distribution backend on the Azuniverse `10060` port block (defaults to trusted HTTPS with a local CA generated in `--location/azcrate-ca.pem`):
