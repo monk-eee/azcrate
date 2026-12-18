@@ -1,0 +1,224 @@
+{
+  "captures": {
+    "acr_v1_catalog": {
+      "body": {
+        "repositories": [
+          "demo/app"
+        ]
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "docker-distribution-api-version": "registry/2.0"
+      },
+      "method": "GET",
+      "path": "/acr/v1/_catalog",
+      "status": 200
+    },
+    "acr_v1_manifests": {
+      "list_body": {
+        "imageName": "demo/app",
+        "manifests": [
+          {
+            "architecture": "amd64",
+            "changeableAttributes": {
+              "deleteEnabled": true,
+              "listEnabled": true,
+              "readEnabled": true,
+              "writeEnabled": true
+            },
+            "configMediaType": "application/vnd.oci.image.config.v1+json",
+            "createdTime": "<timestamp>",
+            "digest": "sha256:4f5ff5c2f010eb015006b7d5adecfc69d1eb2751f5f68c999fba7ea6d0f0f68d",
+            "imageSize": 41,
+            "lastUpdateTime": "<timestamp>",
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "os": "linux",
+            "tags": [
+              "v1"
+            ]
+          }
+        ],
+        "registry": "<registry>.azurecr.io"
+      },
+      "list_headers": {
+        "content-type": "application/json; charset=utf-8",
+        "docker-distribution-api-version": "registry/2.0"
+      },
+      "list_status": 200,
+      "props_body": {
+        "imageName": "demo/app",
+        "manifest": {
+          "architecture": "amd64",
+          "changeableAttributes": {
+            "deleteEnabled": true,
+            "listEnabled": true,
+            "readEnabled": true,
+            "writeEnabled": true
+          },
+          "configMediaType": "application/vnd.oci.image.config.v1+json",
+          "createdTime": "<timestamp>",
+          "digest": "sha256:4f5ff5c2f010eb015006b7d5adecfc69d1eb2751f5f68c999fba7ea6d0f0f68d",
+          "imageSize": 41,
+          "lastUpdateTime": "<timestamp>",
+          "mediaType": "application/vnd.oci.image.manifest.v1+json",
+          "os": "linux",
+          "tags": [
+            "v1"
+          ]
+        },
+        "registry": "<registry>.azurecr.io"
+      },
+      "props_headers": {
+        "content-type": "application/json; charset=utf-8",
+        "docker-distribution-api-version": "registry/2.0"
+      },
+      "props_status": 200
+    },
+    "acr_v1_tags": {
+      "list_body": {
+        "imageName": "demo/app",
+        "registry": "<registry>.azurecr.io",
+        "tags": [
+          {
+            "changeableAttributes": {
+              "deleteEnabled": true,
+              "listEnabled": true,
+              "readEnabled": true,
+              "writeEnabled": true
+            },
+            "createdTime": "<timestamp>",
+            "digest": "sha256:4f5ff5c2f010eb015006b7d5adecfc69d1eb2751f5f68c999fba7ea6d0f0f68d",
+            "lastUpdateTime": "<timestamp>",
+            "name": "v1",
+            "signed": false
+          }
+        ]
+      },
+      "list_headers": {
+        "content-type": "application/json; charset=utf-8",
+        "docker-distribution-api-version": "registry/2.0"
+      },
+      "list_status": 200,
+      "props_body": {
+        "imageName": "demo/app",
+        "registry": "<registry>.azurecr.io",
+        "tag": {
+          "changeableAttributes": {
+            "deleteEnabled": true,
+            "listEnabled": true,
+            "readEnabled": true,
+            "writeEnabled": true
+          },
+          "createdTime": "<timestamp>",
+          "digest": "sha256:4f5ff5c2f010eb015006b7d5adecfc69d1eb2751f5f68c999fba7ea6d0f0f68d",
+          "lastUpdateTime": "<timestamp>",
+          "name": "v1",
+          "signed": false
+        }
+      },
+      "props_headers": {
+        "content-type": "application/json; charset=utf-8",
+        "docker-distribution-api-version": "registry/2.0"
+      },
+      "props_status": 200
+    },
+    "oauth2_scope_token": {
+      "has_access_token": true,
+      "headers": {
+        "content-type": "application/json; charset=utf-8"
+      },
+      "method": "GET",
+      "path": "/oauth2/token?service=<registry>.azurecr.io&scope=repository:demo/app:pull,push",
+      "status": 200
+    },
+    "oci_blob_upload": {
+      "config_headers": {
+        "docker-content-digest": "sha256:519bbf4427ce65cd05f107f39ad9b781e44ef756339f8343303f898f41e110d0",
+        "docker-distribution-api-version": "registry/2.0"
+      },
+      "config_status": 201,
+      "layer_headers": {
+        "docker-content-digest": "sha256:6b925af6b6ec83f35e93709a9898d5e97abc75b6539272229ba29eb63389a9e1",
+        "docker-distribution-api-version": "registry/2.0"
+      },
+      "layer_status": 201
+    },
+    "oci_get_manifest_and_blob": {
+      "blob_bytes_match": false,
+      "blob_status": 401,
+      "get_headers": {
+        "content-type": "application/vnd.oci.image.manifest.v1+json",
+        "docker-content-digest": "sha256:4f5ff5c2f010eb015006b7d5adecfc69d1eb2751f5f68c999fba7ea6d0f0f68d",
+        "docker-distribution-api-version": "registry/2.0"
+      },
+      "get_status": 200,
+      "head_headers": {
+        "content-type": "application/vnd.oci.image.manifest.v1+json",
+        "docker-content-digest": "sha256:4f5ff5c2f010eb015006b7d5adecfc69d1eb2751f5f68c999fba7ea6d0f0f68d",
+        "docker-distribution-api-version": "registry/2.0"
+      },
+      "head_status": 200,
+      "manifest_bytes_match": true
+    },
+    "oci_missing_manifest": {
+      "body": {
+        "errors": [
+          {
+            "code": "MANIFEST_UNKNOWN",
+            "detail": {
+              "Tag": "does-not-exist"
+            },
+            "message": "manifest tagged by \"does-not-exist\" is not found"
+          }
+        ]
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "docker-distribution-api-version": "registry/2.0"
+      },
+      "method": "GET",
+      "path": "/v2/demo/app/manifests/does-not-exist",
+      "status": 404
+    },
+    "oci_put_manifest": {
+      "digest_matches": true,
+      "headers": {
+        "docker-content-digest": "sha256:4f5ff5c2f010eb015006b7d5adecfc69d1eb2751f5f68c999fba7ea6d0f0f68d",
+        "docker-distribution-api-version": "registry/2.0"
+      },
+      "method": "PUT",
+      "path": "/v2/demo/app/manifests/v1",
+      "status": 201
+    },
+    "v2_ping_authorized": {
+      "body": {},
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "docker-distribution-api-version": "registry/2.0"
+      },
+      "method": "GET",
+      "path": "/v2/",
+      "status": 200
+    },
+    "v2_ping_unauthorized": {
+      "body": {
+        "errors": [
+          {
+            "code": "UNAUTHORIZED",
+            "detail": null,
+            "message": "authentication required, visit https://aka.ms/acr/authorization for more information."
+          }
+        ]
+      },
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "docker-distribution-api-version": "registry/2.0",
+        "www-authenticate": "Bearer <redacted>\"https://<registry>.azurecr.io/oauth2/token\",service=\"<registry>.azurecr.io\""
+      },
+      "method": "GET",
+      "path": "/v2/",
+      "status": 401
+    }
+  },
+  "service": "Azure Container Registry (Basic)"
+}
