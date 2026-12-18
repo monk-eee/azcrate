@@ -46,6 +46,10 @@ pub enum AcrRoute {
 }
 
 /// Parses an `/acr/v1/...` path into a typed [`AcrRoute`].
+///
+/// The Azure Container Registry SDKs (e.g. `Azure.Containers.ContainerRegistry`)
+/// percent-encode `/` inside nested repository names (`demo%2Ftool`) and `:` inside
+/// manifest digests (`sha256%3A...`), so path segments are decoded before validation.
 #[must_use]
 pub fn parse_acr_route(path: &str) -> Option<AcrRoute> {
     let rest = path.strip_prefix("/acr/v1/")?;
@@ -53,22 +57,23 @@ pub fn parse_acr_route(path: &str) -> Option<AcrRoute> {
         return Some(AcrRoute::Catalog);
     }
 
-    if let Some(repo) = rest.strip_suffix("/_tags") {
-        if is_valid_repository_name(repo) {
-            return Some(AcrRoute::TagsList {
-                repository: repo.to_owned(),
-            });
+    if let Some(raw_repo) = rest.strip_suffix("/_tags") {
+        let repo = decode_segment(raw_repo);
+        if is_valid_repository_name(&repo) {
+            return Some(AcrRoute::TagsList { repository: repo });
         }
         return Some(AcrRoute::Unsupported {
             reason: "invalid repository name in /acr/v1/{name}/_tags",
         });
     }
 
-    if let Some((repo, tag)) = rest.rsplit_once("/_tags/") {
-        if is_valid_repository_name(repo) && is_valid_tag(tag) {
+    if let Some((raw_repo, raw_tag)) = rest.rsplit_once("/_tags/") {
+        let repo = decode_segment(raw_repo);
+        let tag = decode_segment(raw_tag);
+        if is_valid_repository_name(&repo) && is_valid_tag(&tag) {
             return Some(AcrRoute::TagProperties {
-                repository: repo.to_owned(),
-                tag: tag.to_owned(),
+                repository: repo,
+                tag,
             });
         }
         return Some(AcrRoute::Unsupported {
@@ -76,22 +81,23 @@ pub fn parse_acr_route(path: &str) -> Option<AcrRoute> {
         });
     }
 
-    if let Some(repo) = rest.strip_suffix("/_manifests") {
-        if is_valid_repository_name(repo) {
-            return Some(AcrRoute::ManifestsList {
-                repository: repo.to_owned(),
-            });
+    if let Some(raw_repo) = rest.strip_suffix("/_manifests") {
+        let repo = decode_segment(raw_repo);
+        if is_valid_repository_name(&repo) {
+            return Some(AcrRoute::ManifestsList { repository: repo });
         }
         return Some(AcrRoute::Unsupported {
             reason: "invalid repository name in /acr/v1/{name}/_manifests",
         });
     }
 
-    if let Some((repo, digest)) = rest.rsplit_once("/_manifests/") {
-        if is_valid_repository_name(repo) && is_valid_sha256_digest(digest) {
+    if let Some((raw_repo, raw_digest)) = rest.rsplit_once("/_manifests/") {
+        let repo = decode_segment(raw_repo);
+        let digest = decode_segment(raw_digest);
+        if is_valid_repository_name(&repo) && is_valid_sha256_digest(&digest) {
             return Some(AcrRoute::ManifestProperties {
-                repository: repo.to_owned(),
-                digest: digest.to_owned(),
+                repository: repo,
+                digest,
             });
         }
         return Some(AcrRoute::Unsupported {
@@ -102,6 +108,12 @@ pub fn parse_acr_route(path: &str) -> Option<AcrRoute> {
     Some(AcrRoute::Unsupported {
         reason: "ACR endpoint is not implemented by Azcrate",
     })
+}
+
+fn decode_segment(raw: &str) -> String {
+    percent_encoding::percent_decode_str(raw)
+        .decode_utf8_lossy()
+        .into_owned()
 }
 
 /// Pagination parameters for ACR list operations (`last`, `n`, `orderby`).
@@ -279,6 +291,24 @@ mod tests {
             parse_acr_route(&format!("/acr/v1/demo/tools/bundle/_manifests/{digest}")),
             Some(AcrRoute::ManifestProperties {
                 repository: "demo/tools/bundle".to_owned(),
+                digest: digest.to_owned(),
+            })
+        );
+        // Azure.Containers.ContainerRegistry percent-encodes '/' in nested repo names and ':' in digests.
+        assert_eq!(
+            parse_acr_route("/acr/v1/demo%2Ftool/_tags/1.0.0"),
+            Some(AcrRoute::TagProperties {
+                repository: "demo/tool".to_owned(),
+                tag: "1.0.0".to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_acr_route(&format!(
+                "/acr/v1/demo%2Ftool/_manifests/sha256%3A{}",
+                "a".repeat(64)
+            )),
+            Some(AcrRoute::ManifestProperties {
+                repository: "demo/tool".to_owned(),
                 digest: digest.to_owned(),
             })
         );

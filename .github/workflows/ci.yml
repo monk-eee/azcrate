@@ -62,6 +62,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
       - name: Stage pinned ORAS v1.2.3 CLI (checksum verified)
         shell: bash
         run: |
@@ -151,6 +154,9 @@ jobs:
           curl -fsS --cacert "${CA}" "https://127.0.0.1:10060/acr/v1/_catalog?api-version=2021-07-01" > "${RECEIPTS}/acr-catalog.json"
           curl -fsS http://127.0.0.1:10061/status > "${RECEIPTS}/azcrate-status.json"
           curl -fsS http://127.0.0.1:10061/metrics > "${RECEIPTS}/azcrate-metrics.txt"
+          dotnet run -c Release --project tests/acr-sdk-spike/AcrSdkSpike.csproj -- \
+            "https://127.0.0.1:10060" "${CA}" "${REPO}" "1.0.0" > "${RECEIPTS}/dotnet-acr-sdk-receipt.json"
+          cat "${RECEIPTS}/dotnet-acr-sdk-receipt.json"
           cat > "${RECEIPTS}/oras-receipt.json" <<EOF
           {
             "repo": "${REPO}",
