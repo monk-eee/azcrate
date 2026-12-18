@@ -1,0 +1,10 @@
+apiVersion: fstop.dev/v1
+kind: Component
+id: startup-smoke
+description: Smokey runner executing readiness and OCI/ACR wire probes.
+runtime:
+  adapter: suite-job
+  artifact: smokey-image
+requires:
+  admin: {contract: http-ready-v1}
+  registry: {contract: http-ready-v1}

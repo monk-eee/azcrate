@@ -1,0 +1,443 @@
+//! `azcrate` command-line interface built directly on `azuniverse-runtime`.
+
+use crate::access::{AccessPolicy, BasicCredential};
+use crate::conformance;
+use crate::launcher_exec::{start_owned, stop_owned};
+use crate::oci_client::OciClient;
+use crate::seed_runner::apply_seed_file;
+use crate::upstream::DEFAULT_HEADER_TIMEOUT;
+use crate::{DEFAULT_ADMIN_PORT, DEFAULT_PORT, ServerOptions, start_server};
+use azcrate_oci::access::RegistryRole;
+use azcrate_oci::launcher::EnginePreference;
+use azcrate_oci::oci::Origin;
+use azuniverse_clock::{Clock, SystemClock, TestClock};
+use azuniverse_faults::Faults;
+use azuniverse_identity::{KeySet, ValidationMode, Validator, ValidatorConfig};
+use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
+use azuniverse_runtime::{
+    ConformanceCommand, RuntimeArgs, RuntimeDefaults, Shutdown, admin_get, init_logging,
+    shutdown_on_signal, validate_bind_safety,
+};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use ohno::{AppError, IntoAppError as _};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "azcrate",
+    version,
+    about = "Local Azure Container Registry (ACR) and OCI compatibility facade built on Azuniverse"
+)]
+struct Cli {
+    #[command(flatten)]
+    runtime: RuntimeArgs,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+enum Command {
+    /// Serve the Azcrate OCI/ACR facade against one fixed private OCI registry backend.
+    Serve(Box<ServeCmd>),
+    /// Start an owned pinned Distribution backend container (optional local convenience).
+    Up(UpCmd),
+    /// Stop and remove only the owned backend container recorded under `--location`.
+    Down(DownCmd),
+    /// Apply a bounded TOML artifact seed manifest directly against an OCI registry origin.
+    Seed(SeedCmd),
+    /// Query a running Azcrate instance via its admin endpoint.
+    Status(StatusCmd),
+    /// Export the canonical Azcrate conformance manifest (`json` or `markdown`).
+    Conformance {
+        #[command(subcommand)]
+        command: ConformanceCommand,
+    },
+}
+
+#[derive(Args, Debug)]
+struct StatusCmd {
+    /// Query `/readyz` instead of `/status` and exit non-zero unless ready (for distroless healthchecks).
+    #[arg(long)]
+    ready: bool,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum EngineArg {
+    Auto,
+    Podman,
+    Docker,
+}
+
+impl From<EngineArg> for EnginePreference {
+    fn from(value: EngineArg) -> Self {
+        match value {
+            EngineArg::Auto => Self::Auto,
+            EngineArg::Podman => Self::Podman,
+            EngineArg::Docker => Self::Docker,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum AuthArg {
+    Off,
+    Basic,
+    Jwks,
+}
+
+#[derive(Args, Debug)]
+struct ServeCmd {
+    /// Fixed private upstream OCI registry origin (e.g. `http://127.0.0.1:5000`).
+    #[arg(long, value_name = "ORIGIN")]
+    registry: String,
+    /// Optional CA PEM file(s) used to verify HTTPS connections to the upstream registry.
+    #[arg(long = "registry-ca", value_name = "PATH")]
+    registry_ca: Vec<PathBuf>,
+    /// Data listener port (`0` picks an ephemeral port; distinct from `--admin-port`).
+    #[arg(long, default_value_t = DEFAULT_PORT)]
+    port: u16,
+    /// Explicit external origin advertised in rewritten `Location` and `Link` headers.
+    #[arg(long, value_name = "ORIGIN")]
+    external_origin: Option<String>,
+    /// Explicitly allow private HTTP on the data listener instead of defaulting to trusted HTTPS.
+    #[arg(long)]
+    allow_insecure_http: bool,
+    /// Additional DNS SAN hostname(s) included in generated local CA certificates (repeatable).
+    #[arg(long = "tls-host", value_name = "HOST")]
+    tls_hosts: Vec<String>,
+    /// PEM server certificate chain path (must be paired with `--tls-key`).
+    #[arg(long, value_name = "PATH")]
+    tls_cert: Option<PathBuf>,
+    /// PEM private key path (must be paired with `--tls-key`).
+    #[arg(long, value_name = "PATH")]
+    tls_key: Option<PathBuf>,
+    /// PKCS#12 (.pfx/.p12) server identity bundle path.
+    #[arg(long, value_name = "PATH")]
+    tls_pfx: Option<PathBuf>,
+    /// Password for `--tls-pfx`.
+    #[arg(long, value_name = "PASSWORD")]
+    tls_pfx_password: Option<String>,
+    /// Authentication mode (`off` anonymous baseline, `basic`, or `jwks` for local Azguard tokens).
+    #[arg(long, value_enum, default_value_t = AuthArg::Off)]
+    auth: AuthArg,
+    /// Local Basic reader credential (`user:pass`, repeatable).
+    #[arg(long = "basic-reader", value_name = "USER:PASS")]
+    basic_readers: Vec<String>,
+    /// Local Basic writer credential (`user:pass`, repeatable).
+    #[arg(long = "basic-writer", value_name = "USER:PASS")]
+    basic_writers: Vec<String>,
+    /// Local JWKS JSON file path for `--auth jwks`.
+    #[arg(long = "jwks-file", value_name = "PATH")]
+    jwks_file: Option<PathBuf>,
+    /// Accepted JWT issuer(s) for `--auth jwks` (repeatable).
+    #[arg(long = "issuer", value_name = "ISSUER")]
+    issuers: Vec<String>,
+    /// Accepted JWT audience(s) for `--auth jwks` (repeatable).
+    #[arg(long = "audience", value_name = "AUDIENCE")]
+    audiences: Vec<String>,
+    /// Maximum concurrent in-flight requests.
+    #[arg(long, default_value_t = crate::registry::DEFAULT_MAX_CONCURRENT_REQUESTS)]
+    max_concurrent: usize,
+    /// Upstream response header timeout in seconds.
+    #[arg(long, default_value_t = 30)]
+    upstream_timeout_secs: u64,
+    /// Gracefully stop when standard input closes.
+    #[arg(long)]
+    shutdown_on_stdin_eof: bool,
+}
+
+#[derive(Args, Debug)]
+struct UpCmd {
+    /// Container engine selection (`auto` probes Podman then Docker).
+    #[arg(long, value_enum, default_value_t = EngineArg::Auto)]
+    engine: EngineArg,
+    /// Digest-pinned Distribution registry image reference (`repo@sha256:...`).
+    #[arg(long, value_name = "IMAGE@SHA256")]
+    registry_image: Option<String>,
+    /// Loopback host port mapped to the private backend (`0` selects an ephemeral port).
+    #[arg(long, default_value_t = 0)]
+    backend_port: u16,
+}
+
+#[derive(Args, Debug)]
+struct DownCmd {
+    /// Also delete the owned persistent registry volume and state file.
+    #[arg(long)]
+    clean: bool,
+}
+
+#[derive(Args, Debug)]
+struct SeedCmd {
+    /// Target OCI registry origin (e.g. `http://127.0.0.1:5000` or `https://127.0.0.1:10060`).
+    #[arg(long, value_name = "ORIGIN")]
+    registry: String,
+    /// Bounded TOML artifact seed manifest path.
+    #[arg(long, value_name = "PATH")]
+    file: PathBuf,
+    /// Optional CA PEM file(s) for trusting HTTPS connections to `--registry`.
+    #[arg(long = "ca-cert", value_name = "PATH")]
+    ca_certs: Vec<PathBuf>,
+}
+
+/// CLI entrypoint called from `main.rs`.
+pub fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), AppError> {
+    let cli = Cli::parse();
+    let defaults = RuntimeDefaults {
+        admin_port: DEFAULT_ADMIN_PORT,
+        location: PathBuf::from("./data"),
+    };
+    let runtime = cli
+        .runtime
+        .resolve(&defaults)
+        .into_app_err("invalid Azcrate runtime flags")?;
+
+    match cli.command {
+        Command::Serve(cmd) => run_serve(runtime, *cmd),
+        Command::Up(cmd) => {
+            let location = runtime
+                .location
+                .ok_or_else(|| AppError::new("azcrate up requires a persistent --location"))?;
+            let state = start_owned(
+                cmd.engine.into(),
+                &location,
+                cmd.registry_image.as_deref(),
+                cmd.backend_port,
+            )
+            .into_app_err("failed to start owned registry backend")?;
+            println!(
+                "azcrate backend ready: engine={} container={} origin=http://127.0.0.1:{} owner_id={}",
+                state.engine, state.container_name, state.registry_port, state.owner_id
+            );
+            Ok(())
+        }
+        Command::Down(cmd) => {
+            let location = runtime
+                .location
+                .ok_or_else(|| AppError::new("azcrate down requires --location"))?;
+            let stopped = stop_owned(&location, cmd.clean)
+                .into_app_err("failed to stop owned registry backend")?;
+            if stopped {
+                println!("azcrate owned backend stopped (clean={})", cmd.clean);
+            } else {
+                println!(
+                    "no owned azcrate backend state found at {}",
+                    location.display()
+                );
+            }
+            Ok(())
+        }
+        Command::Seed(cmd) => {
+            let origin = Origin::parse(&cmd.registry).into_app_err("invalid --registry origin")?;
+            let boot = BootOptions::new("azcrate-seed");
+            block_on_with(&boot, |_| async move {
+                let ca_refs: Vec<&std::path::Path> =
+                    cmd.ca_certs.iter().map(PathBuf::as_path).collect();
+                let client = OciClient::new(origin, &ca_refs, DEFAULT_HEADER_TIMEOUT)
+                    .into_app_err("failed to create OCI seed client")?;
+                let receipts = apply_seed_file(&client, &cmd.file)
+                    .await
+                    .into_app_err("artifact seeding failed")?;
+                let json = serde_json::to_string_pretty(&receipts)
+                    .into_app_err("failed to serialize seed receipts")?;
+                println!("{json}");
+                Ok::<(), AppError>(())
+            })
+            .into_app_err("seed runtime failed")?
+        }
+        Command::Status(cmd) => {
+            let admin_url = format!("http://{}", runtime.admin_addr);
+            let path = if cmd.ready { "/readyz" } else { "/status" };
+            let resp = admin_get(&admin_url, path)
+                .into_app_err("failed to query Azcrate admin endpoint")?;
+            if cmd.ready && resp.status != 200 {
+                return Err(AppError::new(format!(
+                    "azcrate is not ready (HTTP {}): {}",
+                    resp.status, resp.body
+                )));
+            }
+            println!("{}", resp.body);
+            Ok(())
+        }
+        Command::Conformance { command } => {
+            let ConformanceCommand::Export { format } = command;
+            println!("{}", conformance::render(format));
+            Ok(())
+        }
+    }
+}
+
+fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Result<(), AppError> {
+    validate_bind_safety(
+        &[runtime.bind, runtime.admin_addr.ip()],
+        runtime.test_clock.is_enabled(),
+        runtime.fault_injection,
+    )
+    .into_app_err("unsafe bind configuration")?;
+
+    let _ = init_logging(&runtime.log);
+    if !runtime.seismograph_monitor {
+        disable_seismograph_recording();
+    }
+
+    let registry_origin =
+        Origin::parse(&cmd.registry).into_app_err("invalid --registry backend origin")?;
+    let external_origin = cmd
+        .external_origin
+        .as_deref()
+        .map(Origin::parse)
+        .transpose()
+        .into_app_err("invalid --external-origin")?;
+
+    let (clock, test_clock): (Arc<dyn Clock>, Option<Arc<TestClock>>) =
+        if let Some(tc) = runtime.test_clock.to_clock() {
+            let tc = Arc::new(tc);
+            (tc.clone(), Some(tc))
+        } else {
+            (Arc::new(SystemClock), None)
+        };
+
+    let faults = runtime
+        .fault_injection
+        .then(|| Arc::new(Faults::new(runtime.fault_seed.unwrap_or(0))));
+
+    let access = build_access_policy(&cmd, runtime.bind.is_loopback(), Arc::clone(&clock))?;
+
+    // Default to trusted HTTPS via azuniverse-tls unless --allow-insecure-http is explicitly set.
+    let tls = if cmd.allow_insecure_http {
+        if cmd.tls_cert.is_some() || cmd.tls_key.is_some() || cmd.tls_pfx.is_some() {
+            return Err(AppError::new(
+                "--allow-insecure-http cannot be combined with TLS certificate flags",
+            ));
+        }
+        None
+    } else {
+        let has_explicit_tls =
+            cmd.tls_cert.is_some() || cmd.tls_key.is_some() || cmd.tls_pfx.is_some();
+        azuniverse_tls::Settings::resolve(
+            azuniverse_tls::TlsOptions {
+                cert: cmd.tls_cert,
+                key: cmd.tls_key,
+                pfx: cmd.tls_pfx,
+                pfx_password: cmd.tls_pfx_password,
+                generate: (!has_explicit_tls).then_some(true),
+            },
+            azuniverse_tls::TlsOptions::default(),
+        )
+        .into_app_err("invalid TLS configuration")?
+    };
+
+    let boot = BootOptions::new("azcrate");
+    block_on_with(&boot, |_| async move {
+        let shutdown = Shutdown::new();
+        let sig_shutdown = shutdown.clone();
+        let stdin_eof = cmd.shutdown_on_stdin_eof;
+        let _sig_task = azuniverse_runtime::exec::spawn(async move {
+            let _ = shutdown_on_signal(sig_shutdown, stdin_eof).await;
+        });
+
+        let options = ServerOptions {
+            registry_origin,
+            backend_ca_certs: cmd.registry_ca,
+            bind: runtime.bind,
+            port: cmd.port,
+            admin_addr: runtime.admin_addr,
+            location: runtime.location,
+            external_origin,
+            tls,
+            tls_hosts: cmd.tls_hosts,
+            seed_file: runtime.seed,
+            access,
+            faults,
+            clock,
+            test_clock,
+            max_concurrent_requests: cmd.max_concurrent,
+            header_timeout: Duration::from_secs(cmd.upstream_timeout_secs.max(1)),
+        };
+
+        let server = start_server(options, shutdown.clone()).await?;
+        shutdown.wait().await;
+        server.stop().await;
+        Ok::<(), AppError>(())
+    })
+    .into_app_err("Azcrate runtime exited with error")?
+}
+
+fn build_access_policy(
+    cmd: &ServeCmd,
+    loopback: bool,
+    clock: Arc<dyn Clock>,
+) -> Result<AccessPolicy, AppError> {
+    if matches!(cmd.auth, AuthArg::Off)
+        && cmd.basic_readers.is_empty()
+        && cmd.basic_writers.is_empty()
+    {
+        return Ok(AccessPolicy::Anonymous);
+    }
+
+    let mut basic_users = Vec::new();
+    for pair in &cmd.basic_readers {
+        let (u, p) = pair
+            .split_once(':')
+            .ok_or_else(|| AppError::new("--basic-reader must have USER:PASS format"))?;
+        basic_users.push(BasicCredential::new(u, p, RegistryRole::Reader));
+    }
+    for pair in &cmd.basic_writers {
+        let (u, p) = pair
+            .split_once(':')
+            .ok_or_else(|| AppError::new("--basic-writer must have USER:PASS format"))?;
+        basic_users.push(BasicCredential::new(u, p, RegistryRole::Writer));
+    }
+
+    let bearer_validator = match cmd.auth {
+        AuthArg::Off => None,
+        AuthArg::Basic => {
+            if basic_users.is_empty() {
+                return Err(AppError::new(
+                    "--auth basic requires at least one --basic-reader or --basic-writer",
+                ));
+            }
+            None
+        }
+        AuthArg::Jwks => {
+            let jwks_path = cmd
+                .jwks_file
+                .as_ref()
+                .ok_or_else(|| AppError::new("--auth jwks requires --jwks-file <PATH>"))?;
+            let jwks_json =
+                std::fs::read_to_string(jwks_path).into_app_err("failed to read --jwks-file")?;
+            let keyset = KeySet::from_jwks(jwks_json.as_bytes())
+                .into_app_err("invalid JWKS JSON in --jwks-file")?;
+            let cfg = ValidatorConfig {
+                mode: ValidationMode::Jwks,
+                issuers: cmd.issuers.clone(),
+                audiences: cmd.audiences.clone(),
+                ..ValidatorConfig::default()
+            };
+            cfg.check(loopback)
+                .into_app_err("invalid JWKS validator configuration")?;
+            let validator = Validator::new(cfg, keyset, clock)
+                .into_app_err("failed to initialize JWKS validator")?;
+            Some(Arc::new(validator))
+        }
+    };
+
+    Ok(AccessPolicy::Enforced {
+        basic_users,
+        bearer_validator,
+        realm: "azcrate".to_owned(),
+    })
+}

@@ -1,0 +1,10 @@
+apiVersion: fstop.dev/v1
+kind: Component
+id: distribution
+description: Pinned CNCF Distribution 3.0.0 private OCI registry backend.
+runtime:
+  adapter: container
+  artifact: distribution-image
+  readiness: {output: oci, caseSet: ready, case: oci-v2}
+provides:
+  oci: {contract: http-ready-v1, port: 5000, path: /v2/}

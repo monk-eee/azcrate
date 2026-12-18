@@ -1,0 +1,187 @@
+name: Repository checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repository-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+jobs:
+  audits:
+    name: Repository audits (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Validate local documentation and ADRs
+        run: python scripts/audit-docs.py
+      - name: Validate source size and report large-file growth
+        env:
+          AUDIT_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python scripts/audit-file-size.py
+      - name: Validate workspace package inputs
+        run: python scripts/audit-packages.py
+      - name: Test audit behavior
+        run: python -m unittest discover -s scripts -p "test_*.py"
+
+  rust:
+    name: Rust
+    uses: ./.github/workflows/rust.yml
+
+  oci-live-integration:
+    name: Live OCI, ACR, and ORAS integration (Distribution 3.0.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      registry:
+        image: docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
+        ports:
+          - 5000:5000
+        env:
+          REGISTRY_STORAGE_DELETE_ENABLED: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Stage pinned ORAS v1.2.3 CLI (checksum verified)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ORAS_VERSION="1.2.3"
+          TARBALL="oras_${ORAS_VERSION}_linux_amd64.tar.gz"
+          EXPECTED_SHA256="b4efc97a91f471f323f193ea4b4d63d8ff443ca3aab514151a30751330852827"
+          curl -fsSL "https://github.com/oras-project/oras/releases/download/v${ORAS_VERSION}/${TARBALL}" -o "/tmp/${TARBALL}"
+          echo "${EXPECTED_SHA256}  /tmp/${TARBALL}" | sha256sum -c -
+          mkdir -p /tmp/oras-bin
+          tar -xzf "/tmp/${TARBALL}" -C /tmp/oras-bin oras
+          echo "/tmp/oras-bin" >> "$GITHUB_PATH"
+      - name: Wait for pinned Distribution backend readiness (fail if missing)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:5000/v2/ >/dev/null; then
+              echo "Distribution 3.0.0 backend ready on 127.0.0.1:5000"
+              exit 0
+            fi
+            sleep 0.5
+          done
+          echo "ERROR: required Distribution backend is unreachable on 127.0.0.1:5000" >&2
+          exit 1
+      - name: Run Rust live OCI + ACR conformance suite against Distribution 3.0.0
+        env:
+          AZCRATE_LIVE_REGISTRY: http://127.0.0.1:5000
+        run: cargo test --locked -p azcrate --test oci_conformance live_distribution_backend_and_facade_conformance_when_configured -- --nocapture
+      - name: Run live ORAS push/resolve/move-tag/pull-old-digest through Azcrate HTTPS facade
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORKDIR="$(mktemp -d)"
+          RECEIPTS="${GITHUB_WORKSPACE}/ci-receipts"
+          mkdir -p "${RECEIPTS}" "${WORKDIR}/data" "${WORKDIR}/work" "${WORKDIR}/pull"
+          cleanup() {
+            if [ -n "${AZCRATE_PID:-}" ]; then
+              kill "${AZCRATE_PID}" 2>/dev/null || true
+              wait "${AZCRATE_PID}" 2>/dev/null || true
+            fi
+            rm -rf "${WORKDIR}"
+          }
+          trap cleanup EXIT
+
+          cargo build --locked --release -p azcrate --bin azcrate
+          ./target/release/azcrate serve \
+            --registry http://127.0.0.1:5000 \
+            --bind 127.0.0.1 \
+            --port 10060 \
+            --admin-port 10061 \
+            --location "${WORKDIR}/data" \
+            --log-format json \
+            >"${RECEIPTS}/azcrate-serve.log" 2>&1 &
+          AZCRATE_PID=$!
+
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:10061/readyz >/dev/null; then
+              break
+            fi
+            sleep 0.25
+          done
+          curl -fsS http://127.0.0.1:10061/readyz >/dev/null
+          CA="${WORKDIR}/data/azcrate-ca.pem"
+          test -f "${CA}"
+
+          REPO="ci-${GITHUB_RUN_ID}/tools/bundle"
+          printf 'synthetic-ci-bundle-v1' > "${WORKDIR}/work/tool.bin"
+          V1_SHA="$(sha256sum "${WORKDIR}/work/tool.bin" | awk '{print $1}')"
+
+          (cd "${WORKDIR}/work" && oras push --ca-file "${CA}" "127.0.0.1:10060/${REPO}:1.0.0" \
+            --artifact-type application/vnd.example.tool.v1 \
+            tool.bin:application/vnd.example.tool.v1+bin)
+          DIGEST_V1="$(oras resolve --ca-file "${CA}" "127.0.0.1:10060/${REPO}:1.0.0")"
+
+          printf 'synthetic-ci-bundle-v2-moved' > "${WORKDIR}/work/tool.bin"
+          (cd "${WORKDIR}/work" && oras push --ca-file "${CA}" "127.0.0.1:10060/${REPO}:1.0.0" \
+            --artifact-type application/vnd.example.tool.v1 \
+            tool.bin:application/vnd.example.tool.v1+bin)
+          DIGEST_V2="$(oras resolve --ca-file "${CA}" "127.0.0.1:10060/${REPO}:1.0.0")"
+          test "${DIGEST_V1}" != "${DIGEST_V2}"
+
+          (cd "${WORKDIR}/pull" && oras pull --ca-file "${CA}" "127.0.0.1:10060/${REPO}@${DIGEST_V1}")
+          PULLED_SHA="$(sha256sum "${WORKDIR}/pull/tool.bin" | awk '{print $1}')"
+          test "${PULLED_SHA}" = "${V1_SHA}"
+
+          curl -fsS --cacert "${CA}" "https://127.0.0.1:10060/acr/v1/_catalog?api-version=2021-07-01" > "${RECEIPTS}/acr-catalog.json"
+          curl -fsS http://127.0.0.1:10061/status > "${RECEIPTS}/azcrate-status.json"
+          curl -fsS http://127.0.0.1:10061/metrics > "${RECEIPTS}/azcrate-metrics.txt"
+          cat > "${RECEIPTS}/oras-receipt.json" <<EOF
+          {
+            "repo": "${REPO}",
+            "v1_file_sha256": "${V1_SHA}",
+            "v1_manifest_digest": "${DIGEST_V1}",
+            "v2_manifest_digest": "${DIGEST_V2}",
+            "pulled_old_digest_sha256": "${PULLED_SHA}",
+            "verified": true
+          }
+          EOF
+      - name: Upload redacted integration receipts (even on failure)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: oci-live-receipts
+          path: ci-receipts/
+          if-no-files-found: ignore
+
+  coverage:
+    name: Rust coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup component add llvm-tools-preview
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
+        with:
+          tool: cargo-llvm-cov@0.8.7
+      - run: cargo llvm-cov --workspace --all-features --locked --lcov --output-path coverage.lcov
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: rust-coverage
+          path: coverage.lcov
+          if-no-files-found: error

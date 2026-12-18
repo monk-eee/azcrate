@@ -1,0 +1,14 @@
+apiVersion: fstop.dev/v1
+kind: Component
+id: azcrate
+description: Azcrate OCI/ACR facade serving over the private Distribution backend.
+runtime:
+  adapter: container
+  artifact: azcrate-image
+  readiness: {output: admin, caseSet: ready, case: ready}
+requires:
+  oci: {contract: http-ready-v1}
+publicOutputs: [admin, registry]
+provides:
+  registry: {contract: http-ready-v1, port: 10060, path: /v2/}
+  admin: {contract: http-ready-v1, port: 10061, path: /readyz}

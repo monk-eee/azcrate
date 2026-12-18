@@ -1,0 +1,57 @@
+apiVersion: smokey.dev/v1
+kind: Suite
+name: azcrate
+description: Azcrate readiness, bounded metrics, and OCI/ACR data-plane startup smoke.
+defaults:
+  timeout_ms: 10000
+profiles:
+  local:
+    run_setup: false
+    endpoints:
+      admin: "http://127.0.0.1:10061"
+      registry: "http://127.0.0.1:10060"
+  fstop:
+    run_setup: false
+    lifecycle:
+      command: fstop
+      up: [dev, --up-only, --pack, ./fstop, --json]
+      discover: [env, resources, "{project}", --json]
+      down: [down, --pack, ./fstop]
+      endpoints:
+        admin: azcrate
+        registry: azcrate
+      teardown: true
+      clean: false
+scenarios:
+  - id: azcrate-ready
+    tags: [smoke, quick-probe]
+    http: {endpoint: admin, path: /readyz}
+    expect:
+      status: 200
+      max_latency_ms: 2000
+  - id: azcrate-status
+    tags: [smoke, quick-probe]
+    http: {endpoint: admin, path: /status}
+    expect:
+      status: 200
+      content_type: application/json
+      max_latency_ms: 2000
+      json_paths_present:
+        - $.product
+        - $.backend_reachable
+        - $.requests_total
+  - id: azcrate-oci-v2
+    tags: [smoke, quick-probe]
+    http: {endpoint: registry, path: /v2/}
+    expect:
+      status: 200
+      max_latency_ms: 2000
+  - id: azcrate-acr-catalog
+    tags: [smoke, acr]
+    http: {endpoint: registry, path: "/acr/v1/_catalog?api-version=2021-07-01"}
+    expect:
+      status: 200
+      content_type: application/json
+      max_latency_ms: 2000
+      json_paths_present:
+        - $.repositories

@@ -1,0 +1,10 @@
+# Synthetic example artifact seed manifest for Azcrate.
+# Apply with: azcrate seed --registry http://127.0.0.1:10060 --file examples/seed/seed.toml
+
+[[artifact]]
+repository = "demo/tool"
+tag = "1.0.0"
+media_type = "application/vnd.example.tool.v1+bin"
+artifact_type = "application/vnd.example.tool.v1"
+file = "fixtures/tool.bin"
+sha256 = "c7e4a308968b833f489eef4e8c6b6d02b6ab561bccf486b47fd5bf99523aea38"

@@ -1,0 +1,20 @@
+apiVersion: fstop.dev/v1
+kind: CaseSet
+id: ready
+contract: http-cases/v1
+compareHeaders:
+  - content-type
+cases:
+  - id: ready
+    method: GET
+    path: /readyz
+    expect:
+      status: 200
+      body: empty
+  - id: oci-v2
+    method: GET
+    path: /v2/
+    expect:
+      status: 200
+      body: json-object
+      bodySha256: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"

@@ -1,0 +1,552 @@
+//! Lightweight in-process OCI Distribution v2 test backend for offline integration tests.
+//!
+//! Runs on `serve_arty` with a dynamic loopback port and includes a zero-allocation
+//! 256 MiB deterministic streaming layer generator so RSS measurements isolate Azcrate's
+//! own streaming memory footprint.
+
+#![allow(dead_code)]
+
+use axum::Json;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{
+    HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, header,
+};
+use axum::response::IntoResponse as _;
+use azcrate_oci::oci::{OciErrorEnvelope, Origin, sha256_digest};
+use azuniverse_runtime::exec::spawn;
+use azuniverse_runtime::{Shutdown, serve_arty};
+use bytes::Bytes;
+use futures_util::stream;
+use http_body_util::BodyExt as _;
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use tokio::net::TcpListener;
+
+/// 256 MiB streaming test layer size (`256 * 1024 * 1024`).
+pub const LARGE_STREAM_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+const LARGE_STREAM_CHUNK_BYTES: usize = 256 * 1024;
+pub const LARGE_STREAM_REPO: &str = "perf/large";
+pub const LARGE_STREAM_DIGEST: &str =
+    "sha256:d4e0d5a6082e9536f1ff4fbc69855d8b3e458328f27af8d72cb104d8e81b5bc2";
+
+#[derive(Clone)]
+struct StoredManifest {
+    bytes: Bytes,
+    media_type: String,
+    digest: String,
+}
+
+#[derive(Default)]
+struct RegistryData {
+    blobs: BTreeMap<String, Bytes>,
+    /// `repo -> reference (tag or digest) -> StoredManifest`
+    manifests: BTreeMap<String, BTreeMap<String, StoredManifest>>,
+    /// `repo -> set of tags`
+    tags: BTreeMap<String, BTreeSet<String>>,
+    /// `upload_id -> accumulated bytes`
+    uploads: BTreeMap<String, Vec<u8>>,
+    next_upload: u64,
+    /// Records every `Authorization` / `Cookie` header received by backend (must stay empty!).
+    leaked_credentials: Vec<String>,
+}
+
+struct BackendState {
+    origin: String,
+    data: Mutex<RegistryData>,
+}
+
+pub struct MockOciBackend {
+    pub addr: SocketAddr,
+    pub origin: Origin,
+    state: Arc<BackendState>,
+    shutdown: Shutdown,
+    task: azuniverse_runtime::anyspawn::JoinHandle<()>,
+}
+
+impl MockOciBackend {
+    pub async fn start() -> Result<Self, ohno::AppError> {
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .map_err(ohno::AppError::new)?;
+        let addr = listener.local_addr().map_err(ohno::AppError::new)?;
+        let origin_str = format!("http://{addr}");
+        let origin = Origin::parse(&origin_str).map_err(ohno::AppError::new)?;
+        let state = Arc::new(BackendState {
+            origin: origin_str,
+            data: Mutex::new(RegistryData::default()),
+        });
+        let router = Router::new()
+            .fallback(handle_backend)
+            .with_state(Arc::clone(&state));
+        let shutdown = Shutdown::new();
+        let sd = shutdown.clone();
+        let task = spawn(async move {
+            serve_arty(listener, router, sd).await;
+        });
+        Ok(Self {
+            addr,
+            origin,
+            state,
+            shutdown,
+            task,
+        })
+    }
+
+    pub fn leaked_credentials(&self) -> Vec<String> {
+        self.state
+            .data
+            .lock()
+            .map(|g| g.leaked_credentials.clone())
+            .unwrap_or_default()
+    }
+
+    pub async fn stop(self) {
+        self.shutdown.trigger();
+        let _ = self.task.await;
+    }
+}
+
+async fn handle_backend(
+    State(state): State<Arc<BackendState>>,
+    req: Request<Body>,
+) -> Response<Body> {
+    let (parts, req_body) = req.into_parts();
+    let method = parts.method;
+    let path = parts.uri.path().to_owned();
+    let query = parts.uri.query().unwrap_or_default().to_owned();
+    let headers = parts.headers;
+
+    // Record if client credentials ever reached the backend (security regression check).
+    if let Ok(mut data) = state.data.lock() {
+        for name in [header::AUTHORIZATION, header::COOKIE] {
+            if let Some(val) = headers.get(&name)
+                && let Ok(s) = val.to_str()
+            {
+                data.leaked_credentials.push(format!("{name}: {s}"));
+            }
+        }
+    }
+
+    // Special route to verify Azcrate rejects untrusted redirect Locations.
+    if path == "/v2/test/evil-redirect" {
+        let mut resp = StatusCode::TEMPORARY_REDIRECT.into_response();
+        resp.headers_mut().insert(
+            header::LOCATION,
+            HeaderValue::from_static("https://evil.example/steal"),
+        );
+        return resp;
+    }
+
+    // Special route for 256 MiB deterministic zero-allocation streaming layer proof.
+    if path == format!("/v2/{LARGE_STREAM_REPO}/blobs/{LARGE_STREAM_DIGEST}")
+        && (method == Method::GET || method == Method::HEAD)
+    {
+        return serve_large_stream(&method);
+    }
+
+    if path == "/v2" || path == "/v2/" {
+        let mut resp = (StatusCode::OK, Json(json!({}))).into_response();
+        add_v2_header(resp.headers_mut());
+        return resp;
+    }
+
+    if path == "/v2/_catalog" && method == Method::GET {
+        let repos: Vec<String> = state
+            .data
+            .lock()
+            .map(|d| d.manifests.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut resp = (StatusCode::OK, Json(json!({ "repositories": repos }))).into_response();
+        add_v2_header(resp.headers_mut());
+        return resp;
+    }
+
+    let Some(rest) = path.strip_prefix("/v2/") else {
+        return oci_err(StatusCode::NOT_FOUND, "UNSUPPORTED", "not found");
+    };
+
+    // GET /v2/{name}/tags/list
+    if let Some(repo) = rest.strip_suffix("/tags/list")
+        && method == Method::GET
+    {
+        let Ok(data) = state.data.lock() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let Some(tags) = data.tags.get(repo) else {
+            return oci_err(StatusCode::NOT_FOUND, "NAME_UNKNOWN", "repository unknown");
+        };
+        let list: Vec<String> = tags.iter().cloned().collect();
+        let mut resp =
+            (StatusCode::OK, Json(json!({ "name": repo, "tags": list }))).into_response();
+        add_v2_header(resp.headers_mut());
+        return resp;
+    }
+
+    // POST /v2/{name}/blobs/uploads/
+    if let Some(repo) = rest.strip_suffix("/blobs/uploads/")
+        && method == Method::POST
+    {
+        let Ok(mut data) = state.data.lock() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        data.next_upload += 1;
+        let id = format!("upload-{}", data.next_upload);
+        data.uploads.insert(id.clone(), Vec::new());
+        let loc = format!(
+            "{}/v2/{repo}/blobs/uploads/{id}?_state=opaque%2Btoken",
+            state.origin
+        );
+        let mut resp = StatusCode::ACCEPTED.into_response();
+        add_v2_header(resp.headers_mut());
+        if let Ok(hv) = HeaderValue::from_str(&loc) {
+            resp.headers_mut().insert(header::LOCATION, hv);
+        }
+        if let Ok(hv) = HeaderValue::from_str(&id) {
+            resp.headers_mut()
+                .insert(HeaderName::from_static("docker-upload-uuid"), hv);
+        }
+        resp.headers_mut()
+            .insert(header::RANGE, HeaderValue::from_static("0-0"));
+        return resp;
+    }
+
+    // PATCH / PUT / DELETE /v2/{name}/blobs/uploads/{id}
+    if let Some((repo, upload_id)) = rest.rsplit_once("/blobs/uploads/") {
+        if !query.contains("_state=opaque%2Btoken") {
+            return oci_err(
+                StatusCode::BAD_REQUEST,
+                "BLOB_UPLOAD_INVALID",
+                "opaque upload state query parameter was lost",
+            );
+        }
+        if method == Method::DELETE {
+            if let Ok(mut data) = state.data.lock() {
+                data.uploads.remove(upload_id);
+            }
+            return StatusCode::NO_CONTENT.into_response();
+        }
+        let body_bytes = match req_body.collect().await {
+            Ok(c) => c.to_bytes(),
+            Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        };
+        if method == Method::PATCH {
+            let Ok(mut data) = state.data.lock() else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            let Some(buf) = data.uploads.get_mut(upload_id) else {
+                return oci_err(
+                    StatusCode::NOT_FOUND,
+                    "BLOB_UPLOAD_UNKNOWN",
+                    "unknown upload",
+                );
+            };
+            buf.extend_from_slice(&body_bytes);
+            let end = buf.len().saturating_sub(1);
+            let loc = format!(
+                "{}/v2/{repo}/blobs/uploads/{upload_id}?_state=opaque%2Btoken",
+                state.origin
+            );
+            let mut resp = StatusCode::ACCEPTED.into_response();
+            add_v2_header(resp.headers_mut());
+            if let Ok(hv) = HeaderValue::from_str(&loc) {
+                resp.headers_mut().insert(header::LOCATION, hv);
+            }
+            if let Ok(hv) = HeaderValue::from_str(&format!("0-{end}")) {
+                resp.headers_mut().insert(header::RANGE, hv);
+            }
+            return resp;
+        }
+        if method == Method::PUT {
+            let expected_digest = query_param(&query, "digest").unwrap_or_default();
+            let Ok(mut data) = state.data.lock() else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
+            let Some(mut buf) = data.uploads.remove(upload_id) else {
+                return oci_err(
+                    StatusCode::NOT_FOUND,
+                    "BLOB_UPLOAD_UNKNOWN",
+                    "unknown upload",
+                );
+            };
+            buf.extend_from_slice(&body_bytes);
+            let actual = sha256_digest(&buf);
+            if actual != expected_digest {
+                return oci_err(
+                    StatusCode::BAD_REQUEST,
+                    "DIGEST_INVALID",
+                    "provided digest did not match uploaded content",
+                );
+            }
+            data.blobs.insert(actual.clone(), Bytes::from(buf));
+            let loc = format!("{}/v2/{repo}/blobs/{actual}", state.origin);
+            let mut resp = StatusCode::CREATED.into_response();
+            add_v2_header(resp.headers_mut());
+            if let Ok(hv) = HeaderValue::from_str(&loc) {
+                resp.headers_mut().insert(header::LOCATION, hv);
+            }
+            if let Ok(hv) = HeaderValue::from_str(&actual) {
+                resp.headers_mut()
+                    .insert(HeaderName::from_static("docker-content-digest"), hv);
+            }
+            return resp;
+        }
+        return oci_err(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "UNSUPPORTED",
+            "unsupported upload method",
+        );
+    }
+
+    // HEAD / GET /v2/{name}/blobs/{digest}
+    if let Some((_repo, digest)) = rest.rsplit_once("/blobs/")
+        && (method == Method::GET || method == Method::HEAD)
+    {
+        let blob = state
+            .data
+            .lock()
+            .ok()
+            .and_then(|d| d.blobs.get(digest).cloned());
+        let Some(bytes) = blob else {
+            return oci_err(StatusCode::NOT_FOUND, "BLOB_UNKNOWN", "blob unknown");
+        };
+        return serve_blob_with_range(&method, &headers, digest, bytes);
+    }
+
+    // HEAD / GET / PUT / DELETE /v2/{name}/manifests/{reference}
+    if let Some((repo, reference)) = rest.rsplit_once("/manifests/") {
+        if method == Method::PUT {
+            let media_type = headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("application/vnd.oci.image.manifest.v1+json")
+                .to_owned();
+            let body_bytes = match req_body.collect().await {
+                Ok(c) => c.to_bytes(),
+                Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+            };
+            let digest = sha256_digest(&body_bytes);
+            if reference.starts_with("sha256:") && reference != digest {
+                return oci_err(
+                    StatusCode::BAD_REQUEST,
+                    "DIGEST_INVALID",
+                    "manifest digest mismatch",
+                );
+            }
+            let stored = StoredManifest {
+                bytes: body_bytes,
+                media_type,
+                digest: digest.clone(),
+            };
+            if let Ok(mut data) = state.data.lock() {
+                let repo_map = data.manifests.entry(repo.to_owned()).or_default();
+                repo_map.insert(digest.clone(), stored.clone());
+                repo_map.insert(reference.to_owned(), stored);
+                if !reference.starts_with("sha256:") {
+                    data.tags
+                        .entry(repo.to_owned())
+                        .or_default()
+                        .insert(reference.to_owned());
+                }
+            }
+            let mut resp = StatusCode::CREATED.into_response();
+            add_v2_header(resp.headers_mut());
+            if let Ok(hv) = HeaderValue::from_str(&digest) {
+                resp.headers_mut()
+                    .insert(HeaderName::from_static("docker-content-digest"), hv);
+            }
+            let loc = format!("{}/v2/{repo}/manifests/{digest}", state.origin);
+            if let Ok(hv) = HeaderValue::from_str(&loc) {
+                resp.headers_mut().insert(header::LOCATION, hv);
+            }
+            return resp;
+        }
+        if method == Method::GET || method == Method::HEAD {
+            let stored = state.data.lock().ok().and_then(|d| {
+                d.manifests
+                    .get(repo)
+                    .and_then(|m| m.get(reference).cloned())
+            });
+            let Some(m) = stored else {
+                return oci_err(
+                    StatusCode::NOT_FOUND,
+                    "MANIFEST_UNKNOWN",
+                    "manifest unknown",
+                );
+            };
+            let mut builder = Response::builder().status(StatusCode::OK);
+            if let Some(h) = builder.headers_mut() {
+                add_v2_header(h);
+                if let Ok(ct) = HeaderValue::from_str(&m.media_type) {
+                    h.insert(header::CONTENT_TYPE, ct);
+                }
+                if let Ok(len) = HeaderValue::from_str(&m.bytes.len().to_string()) {
+                    h.insert(header::CONTENT_LENGTH, len);
+                }
+                if let Ok(d) = HeaderValue::from_str(&m.digest) {
+                    h.insert(HeaderName::from_static("docker-content-digest"), d);
+                }
+            }
+            let body = if method == Method::HEAD {
+                Body::empty()
+            } else {
+                Body::from(m.bytes)
+            };
+            return builder
+                .body(body)
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+        if method == Method::DELETE {
+            if let Ok(mut data) = state.data.lock()
+                && let Some(m) = data.manifests.get_mut(repo)
+            {
+                m.remove(reference);
+            }
+            return StatusCode::ACCEPTED.into_response();
+        }
+    }
+
+    oci_err(StatusCode::NOT_FOUND, "UNSUPPORTED", "unmatched OCI route")
+}
+
+fn serve_blob_with_range(
+    method: &Method,
+    req_headers: &HeaderMap,
+    digest: &str,
+    bytes: Bytes,
+) -> Response<Body> {
+    let total = bytes.len();
+    if let Some(range_val) = req_headers.get(header::RANGE).and_then(|v| v.to_str().ok())
+        && let Some(spec) = range_val.strip_prefix("bytes=")
+        && let Some((s, e)) = spec.split_once('-')
+    {
+        let start = s.parse::<usize>().unwrap_or(usize::MAX);
+        let end = if e.is_empty() {
+            total.saturating_sub(1)
+        } else {
+            e.parse::<usize>()
+                .unwrap_or(usize::MAX)
+                .min(total.saturating_sub(1))
+        };
+        if start >= total || start > end {
+            let mut resp = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+            if let Ok(hv) = HeaderValue::from_str(&format!("bytes */{total}")) {
+                resp.headers_mut().insert(header::CONTENT_RANGE, hv);
+            }
+            return resp;
+        }
+        let slice = bytes.slice(start..=end);
+        let mut builder = Response::builder().status(StatusCode::PARTIAL_CONTENT);
+        if let Some(h) = builder.headers_mut() {
+            add_v2_header(h);
+            h.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            );
+            if let Ok(hv) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
+                h.insert(header::CONTENT_RANGE, hv);
+            }
+            if let Ok(hv) = HeaderValue::from_str(&slice.len().to_string()) {
+                h.insert(header::CONTENT_LENGTH, hv);
+            }
+            if let Ok(hv) = HeaderValue::from_str(digest) {
+                h.insert(HeaderName::from_static("docker-content-digest"), hv);
+            }
+            if let Ok(hv) = HeaderValue::from_str(&format!("\"{digest}\"")) {
+                h.insert(header::ETAG, hv);
+            }
+        }
+        let body = if *method == Method::HEAD {
+            Body::empty()
+        } else {
+            Body::from(slice)
+        };
+        return builder
+            .body(body)
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    let mut builder = Response::builder().status(StatusCode::OK);
+    if let Some(h) = builder.headers_mut() {
+        add_v2_header(h);
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        );
+        if let Ok(hv) = HeaderValue::from_str(&total.to_string()) {
+            h.insert(header::CONTENT_LENGTH, hv);
+        }
+        if let Ok(hv) = HeaderValue::from_str(digest) {
+            h.insert(HeaderName::from_static("docker-content-digest"), hv);
+        }
+        if let Ok(hv) = HeaderValue::from_str(&format!("\"{digest}\"")) {
+            h.insert(header::ETAG, hv);
+        }
+    }
+    let body = if *method == Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from(bytes)
+    };
+    builder
+        .body(body)
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn serve_large_stream(method: &Method) -> Response<Body> {
+    let mut builder = Response::builder().status(StatusCode::OK);
+    if let Some(h) = builder.headers_mut() {
+        add_v2_header(h);
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        );
+        if let Ok(hv) = HeaderValue::from_str(&LARGE_STREAM_TOTAL_BYTES.to_string()) {
+            h.insert(header::CONTENT_LENGTH, hv);
+        }
+        if let Ok(hv) = HeaderValue::from_str(LARGE_STREAM_DIGEST) {
+            h.insert(HeaderName::from_static("docker-content-digest"), hv);
+        }
+    }
+    if *method == Method::HEAD {
+        return builder
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    // Reuse a single static 256 KiB chunk 1024 times -> 256 MiB streamed with ~256 KiB RAM.
+    let chunk = Bytes::from(vec![0x5Au8; LARGE_STREAM_CHUNK_BYTES]);
+    let chunks = LARGE_STREAM_TOTAL_BYTES / LARGE_STREAM_CHUNK_BYTES;
+    let body = Body::from_stream(stream::iter(
+        (0..chunks).map(move |_| Ok::<Bytes, std::io::Error>(chunk.clone())),
+    ));
+    builder
+        .body(body)
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn add_v2_header(headers: &mut HeaderMap) {
+    headers.insert(
+        HeaderName::from_static("docker-distribution-api-version"),
+        HeaderValue::from_static("registry/2.0"),
+    );
+}
+
+fn oci_err(status: StatusCode, code: &str, msg: &str) -> Response<Body> {
+    let mut resp = (status, Json(OciErrorEnvelope::single(code, msg))).into_response();
+    add_v2_header(resp.headers_mut());
+    resp
+}
+
+fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == key
+        {
+            return Some(v);
+        }
+    }
+    None
+}

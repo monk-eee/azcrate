@@ -1,0 +1,50 @@
+# Azcrate Product Specification
+
+## 1. Purpose and scope
+
+Azcrate provides local **Azure Container Registry (ACR)** and **OCI Distribution v2** compatibility within the [Azuniverse](https://github.com/monk-eee/azuniverse) emulator family. It enables developers and CI pipelines to:
+
+- Push synthetic tool bundles with ORAS, resolve tags to immutable digests, and pull exact verified bytes from private build containers without contacting Azure.
+- Push and pull ordinary container images with Podman or Docker without modifying global insecure-registry daemon settings.
+- Exercise ACR data-plane listing and metadata APIs (`/acr/v1/_catalog`, `/_tags`, `/_manifests`) against a deterministic local endpoint.
+- Inject deterministic faults (`429 Retry-After`, `503`, interrupted mid-stream downloads) and test opt-in local identity (Basic or Azguard/JWKS with `TestClock` expiry).
+
+## 2. Ownership boundaries
+
+| Component | Owns | Explicit exclusions |
+| --- | --- | --- |
+| CNCF Distribution `3.0.0` | Upload sessions, content-addressed blobs, manifests, tags, storage persistence, GC | No ACR data APIs, no deterministic faults, no Azguard RBAC |
+| Azcrate (`serve`) | Streaming OCI facade, ACR `/acr/v1/...` translation, deterministic faults, opt-in local identity, bounded seeding, admin health/metrics | No duplicate blob store, no engine socket access, no arbitrary per-request upstream selection |
+| Azcrate (`up` / `down`) | Optional local convenience launcher probing Podman then Docker, labeled owned container & volume lifecycle | No global prune, no engine switching after creation, never owns external backends |
+| Azuniverse (`=0.2.1`) | `arty` runtime, `clock`, `faults`, `identity`, `seed`, `tls`, `trace`, `testkit` | No registry or ACR semantics in shared crates |
+| FSTOP & Smokey | Declarative pack (`fstop/pack.yaml`), pinned artifact lock staging, network isolation, quick probes | No nested container orchestration inside Azcrate |
+
+## 3. Port registry allocation
+
+Azcrate uses the next unassigned 10-port block in the Azuniverse port registry (following Azguard `10050`–`10051`):
+
+- `10060`: Registry OCI/ACR data listener (trusted HTTPS by default via `azuniverse-tls`; `--allow-insecure-http` for explicit isolated HTTP dev).
+- `10061`: Loopback admin listener (`/healthz`, `/readyz`, `/status`, `/metrics`, `/requests`, opt-in `/faults`, `/clock`).
+
+All tests bind ephemeral port `0`. Data and admin listeners are always distinct.
+
+## 4. Protocol contracts
+
+### 4.1 OCI Distribution v2 (`/v2/...`)
+
+- `GET /v2/`: registry version probe; admin `/readyz` checks upstream reachability and required seed completion while `/healthz` checks process liveness only.
+- `HEAD/GET /v2/{name}/manifests/{reference}`: nested repositories, tags and digests, negotiated media types (`OCI image manifest`, `OCI image index`, `Docker v2 schema 2`, `Docker manifest list`), exact byte identity, `Docker-Content-Digest`, `Content-Length`, and `HEAD` semantics.
+- `HEAD/GET /v2/{name}/blobs/{digest}`: end-to-end streaming with backpressure, preserving `Range`, `206 Partial Content`, `416 Range Not Satisfiable`, `ETag`, and `Docker-Content-Digest`. Zero full-layer buffering (verified at 2–3 MiB RSS delta on a 256 MiB transfer, well under the 64 MiB budget).
+- Upload sessions (`POST`, `PATCH`, `PUT`, `DELETE` under `/v2/{name}/blobs/uploads/...`): preserves raw paths and opaque query parameters, rewrites only backend-owned `Location` and `Link` headers to the configured external origin, strips hop-by-hop headers and client credentials, rejects untrusted redirect targets (`502`), and never automatically retries mutating requests.
+
+### 4.2 Azure Container Registry data plane (`/acr/v1/...`)
+
+- `GET /acr/v1/_catalog` (`n`, `last`, `Link` pagination, sorted lexicographically)
+- `GET /acr/v1/{name}/_tags` and `GET /acr/v1/{name}/_tags/{reference}`
+- `GET /acr/v1/{name}/_manifests` and `GET /acr/v1/{name}/_manifests/{digest}`
+- Timestamps (`createdTime`/`lastUpdateTime`) and writable `changeableAttributes` are intentionally omitted rather than fabricated from OCI metadata. `orderby=timedesc`/`timeasc` returns `400 UNSUPPORTED`; mutating ACR metadata requests (`PATCH`) and unimplemented `/acr/v1/...` routes return `501 UNSUPPORTED`.
+
+## 5. Explicit non-goals
+
+- `az acr login`, Azure CLI discovery, ARM control plane, registry provisioning, ACR Tasks, geo-replication, content trust/signing, vulnerability scanning, private endpoints, and cloud federation.
+- Implementing a custom blob/manifest storage engine or inspecting Docker/Podman internal storage.
