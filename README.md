@@ -5,6 +5,7 @@
 </p>
 
 [![CI](https://github.com/monk-eee/azcrate/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/monk-eee/azcrate/actions/workflows/ci.yml)
+[![Release](https://github.com/monk-eee/azcrate/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/monk-eee/azcrate/actions/workflows/release.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](LICENSE-MIT)
 
 **A standalone Rust local Azure Container Registry (ACR) and OCI compatibility facade built on [Azuniverse](https://github.com/monk-eee/azuniverse).**
@@ -17,7 +18,7 @@ Azcrate delegates content-addressed storage, upload sessions, and garbage collec
 
 ## Status
 
-**`v0.1.0` core implementation (`azcrate-oci` + `azcrate` on `azuniverse-* =0.2.1` and `arty`).**
+**[`v0.1.0`](https://github.com/monk-eee/azcrate/releases/tag/v0.1.0) published (`azcrate-oci` and `azcrate` on [crates.io](https://crates.io/crates/azcrate), Homebrew `monk-eee/tap/azcrate`, and 6 signed native binaries on GitHub Releases).**
 
 - **Control experiment verified**: CNCF Distribution `3.0.0` (`docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e`) passed live ORAS `v1.2.3` push, tag-to-digest resolution, tag move + immutable old-digest pull, nested repositories, and negative checks. See the [control experiment report](docs/control-experiment.md).
 - **Streaming OCI Distribution v2 facade**: Zero full-layer buffering between Axum and Hyper on `arty` workers. Measured **2–3 MiB RSS delta** while streaming a 256 MiB layer (budget: `< 64 MiB`). Preserves raw paths, opaque upload query state, `Range` (`206`/`416`), `ETag`, `Docker-Content-Digest`, `HEAD` semantics, and negotiated media types; strips hop-by-hop headers and client credentials; rewrites only backend-owned `Location`/`Link` URLs.
@@ -28,7 +29,15 @@ Azcrate delegates content-addressed storage, upload sessions, and garbage collec
 
 ## Quick start
 
-Run `azcrate serve` against an existing private Distribution backend on the proposed Azuniverse `10060` port block (defaults to trusted HTTPS with a local CA generated in `--location/azcrate-ca.pem`):
+Install via Homebrew or crates.io:
+
+```sh
+brew install monk-eee/tap/azcrate
+# or
+cargo install azcrate --locked
+```
+
+Run `azcrate serve` against an existing private Distribution backend on the Azuniverse `10060` port block (defaults to trusted HTTPS with a local CA generated in `--location/azcrate-ca.pem`):
 
 ```sh
 cargo run --locked -p azcrate --bin azcrate -- serve \
