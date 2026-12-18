@@ -10,15 +10,17 @@
 
 **A standalone Rust local Azure Container Registry (ACR) and OCI compatibility facade built on [Azuniverse](https://github.com/monk-eee/azuniverse).**
 
-Push synthetic tool bundles with ORAS, resolve tags to immutable digests, pull exact bytes from private build containers, use ordinary images with Podman or Docker, exercise ACR data-plane APIs (`/acr/v1/_catalog`, `/_tags`, `/_manifests`), inject deterministic faults (`429 Retry-After`, `503`, interrupted mid-stream downloads), and test opt-in local identity (Basic or Azguard JWKS with `TestClock` expiry) without contacting Azure.
+Push synthetic tool bundles with ORAS, resolve tags to immutable digests, pull exact bytes from private build containers, use ordinary images with Podman or Docker, exercise ACR data-plane APIs (`/acr/v1/_catalog`, `/_tags`, `/_manifests`), inject deterministic faults (`429 Retry-After`, `503`, interrupted mid-stream downloads), and test opt-in local identity (Basic or Azguard JWKS with `TestClock` expiry) without contacting Azure. Azcrate runs completely standalone without an Azuniverse host process.
 
 Azcrate delegates content-addressed storage, upload sessions, and garbage collection to a pinned CNCF **Distribution `3.0.0`** backend (`Apache-2.0`). It does **not** reimplement a blob store, inspect engine internals, or require a container engine socket when running `azcrate serve`.
+
+[Standalone usage](#standalone-usage) | [Interoperability & Azuniverse](#interoperability-with-azuniverse) | [GitHub Actions & Azure DevOps CI](#use-in-ci-github-actions--azure-devops) | [Default ports](#default-ports) | [Status](#status) | [Project docs](#project-docs)
 
 > Personal open-source project. Not affiliated with, endorsed by, or supported by Microsoft. "Azure" and "Azure Container Registry" are used only to describe wire compatibility. **Never publish company artifacts, credentials, or private registry addresses into examples, fixtures, or issues.**
 
 ## Status
 
-**[`v0.1.2`](https://github.com/monk-eee/azcrate/releases/tag/v0.1.2) published (`azcrate-oci` and `azcrate` on [crates.io](https://crates.io/crates/azcrate), Homebrew `monk-eee/tap/azcrate`, multi-arch `ghcr.io/monk-eee/azcrate`, and 6 signed native binaries on GitHub Releases).**
+**[`v0.1.2`](https://github.com/monk-eee/azcrate/releases/tag/v0.1.2) published (`azcrate-oci` and `azcrate` on [crates.io](https://crates.io/crates/azcrate), Homebrew `monk-eee/tap/azcrate`, multi-arch `ghcr.io/monk-eee/azcrate:0.1.2`, and 6 signed native binaries on GitHub Releases).**
 
 - **Control experiment verified**: CNCF Distribution `3.0.0` (`docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e`) passed live ORAS `v1.2.3` push, tag-to-digest resolution, tag move + immutable old-digest pull, nested repositories, and negative checks. See the [control experiment report](docs/control-experiment.md).
 - **Streaming OCI Distribution v2 facade**: Zero full-layer buffering between Axum and Hyper on `arty` workers. Measured **2–3 MiB RSS delta** while streaming a 256 MiB layer (budget: `< 64 MiB`). Preserves raw paths, opaque upload query state, `Range` (`206`/`416`), `ETag`, `Docker-Content-Digest`, `HEAD` semantics, and negotiated media types; strips hop-by-hop headers and client credentials; rewrites only backend-owned `Location`/`Link` URLs.
@@ -28,45 +30,135 @@ Azcrate delegates content-addressed storage, upload sessions, and garbage collec
 - **Bounded artifact seeding**: TOML `[[artifact]]` seeding via `azuniverse-seed` with symlink containment, pre-upload SHA-256 verification, idempotency, pinned-tag conflict protection, and distinct file/manifest digest receipts.
 - **FSTOP pack, CI live integration & quality pipelines**: Declarative [`fstop/pack.yaml`](fstop/pack.yaml) + [`smokey/suite.yaml`](smokey/suite.yaml) verified offline with `fstop pack check`, a required live Distribution `3.0.0` + ORAS `v1.2.3` + `.NET` ACR SDK + Docker image CI job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml), nightly Bolero parser fuzzing & scoped `cargo-mutants` in [`.github/workflows/quality.yml`](.github/workflows/quality.yml), and release/crates.io workflows in [`.github/workflows/release.yml`](.github/workflows/release.yml) and [`.github/workflows/publish-crates.yml`](.github/workflows/publish-crates.yml).
 
-## Quick start
+## Standalone usage
 
-Install via Homebrew, crates.io, or GHCR:
+### Install and start
 
 ```sh
+# Homebrew (macOS & Linux)
 brew install monk-eee/tap/azcrate
-# or
+
+# Or crates.io
 cargo install azcrate --locked
-# or multi-arch distroless container (fronting a private Distribution backend)
-docker run --rm -p 127.0.0.1:10060:10060 -p 127.0.0.1:10061:10061 ghcr.io/monk-eee/azcrate:0.1.2 serve --registry http://host.docker.internal:5000 --bind 0.0.0.0
-```
 
-Run `azcrate serve` against an existing private Distribution backend on the Azuniverse `10060` port block (defaults to trusted HTTPS with a local CA generated in `--location/azcrate-ca.pem`):
-
-```sh
-cargo run --locked -p azcrate --bin azcrate -- serve \
-  --registry http://127.0.0.1:5000 \
-  --bind 127.0.0.1 \
-  --port 10060 \
-  --admin-port 10061 \
-  --location ./data
-```
-
-Check process liveness vs. upstream + seed readiness on the separate admin listener:
-
-```sh
-curl http://127.0.0.1:10061/healthz
-curl http://127.0.0.1:10061/readyz
-curl http://127.0.0.1:10061/status
-```
-
-For isolated local development without TLS, pass `--allow-insecure-http` explicitly.
-
-Optional managed backend convenience (probes Podman then Docker, pins Distribution `3.0.0` by digest, owns only resources it creates):
-
-```sh
+# Option A: managed Distribution 3.0.0 backend + Azcrate facade (Probes Podman then Docker)
 azcrate up --engine auto --location ./data
-azcrate down --location ./data
-azcrate down --location ./data --clean
+# Stop and optionally wipe state:
+# azcrate down --location ./data --clean
+```
+
+**Option B: bring your own Distribution backend** (defaults to trusted HTTPS with a generated local CA at `./data/azcrate-ca.pem`; pass `--allow-insecure-http` for plaintext local testing):
+
+```sh
+docker run -d --rm --name azcrate-dist -p 127.0.0.1:5000:5000 registry:3.0.0
+azcrate serve --registry http://127.0.0.1:5000 --location ./data
+```
+
+Or run the multi-arch distroless container from GHCR against an existing Distribution backend:
+
+```sh
+docker run --rm -p 127.0.0.1:10060:10060 -p 127.0.0.1:10061:10061 \
+  ghcr.io/monk-eee/azcrate:0.1.2 \
+  serve --registry http://host.docker.internal:5000 --bind 0.0.0.0 --allow-insecure-http
+```
+
+### Verify readiness and push/query artifacts
+
+```sh
+curl --noproxy 127.0.0.1 --fail http://127.0.0.1:10061/readyz
+curl --noproxy 127.0.0.1 --fail --cacert ./data/azcrate-ca.pem https://127.0.0.1:10060/acr/v1/_catalog
+```
+
+## Interoperability with Azuniverse
+
+Azcrate is part of the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.0`) and composes with the rest of the family over standard Azure/OCI protocols:
+
+- **Entra ID RS256 OAuth + reader/writer RBAC with [Azguard](https://github.com/monk-eee/azguard):** Point Azcrate at Azguard's live JWKS URL so OCI/ACR clients authenticate with RS256 tokens and auto-refresh across key rotations without restarts:
+
+```sh
+azcrate serve \
+  --registry http://127.0.0.1:5000 \
+  --location ./data \
+  --auth jwks \
+  --jwks-url http://127.0.0.1:10050/contoso.local/discovery/v2.0/keys \
+  --issuer http://127.0.0.1:10050/<tenant-id>/ \
+  --issuer http://127.0.0.1:10050/<tenant-id>/v2.0 \
+  --audience <registry-audience>
+```
+
+- **Workbench UI Registry Explorer with [Azuniverse](https://github.com/monk-eee/azuniverse):** Export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010` before `azcrate serve` to auto-register into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) (`http://127.0.0.1:10010/ui`) — browse repositories, tags, manifests, and layers, inject deterministic faults (`429 Retry-After`, `503`, interrupted streams), and advance `TestClock` in lockstep with Azguard token expiry.
+- **One-command multi-service stack:** Pass `--with-azcrate` to the [Azuniverse local stack launcher](https://github.com/monk-eee/azuniverse/blob/main/docs/local-stack.md) (`python3 examples/local-stack/up.py --mode azguard --with-ui --with-azcrate`).
+
+| Product | Azure service | Default ports | Latest |
+| --- | --- | --- | --- |
+| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.3.0` |
+| **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.5.2` |
+| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.0` |
+| **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.1.2` |
+| **[Azguard](https://github.com/monk-eee/azguard)** | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.1.3` |
+| **Azcrate** *(this repo)* | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.2` |
+
+## Use in CI (GitHub Actions & Azure DevOps)
+
+### GitHub Actions
+
+Pair the pinned CNCF Distribution `3.0.0` service with `ghcr.io/monk-eee/azcrate:0.1.2` (its default `CMD` targets `http://distribution:5000`):
+
+```yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      distribution:
+        image: registry:3.0.0
+      azcrate:
+        image: ghcr.io/monk-eee/azcrate:0.1.2
+        ports:
+          - 10060:10060
+          - 10061:10061
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait for Azcrate
+        run: curl --noproxy 127.0.0.1 --fail --retry 15 --retry-connrefused http://127.0.0.1:10061/readyz
+      - name: Run OCI / ACR integration tests
+        env:
+          ACR_ENDPOINT: https://127.0.0.1:10060
+        run: dotnet test
+```
+
+### Azure DevOps Pipelines
+
+Run Distribution `3.0.0` and Azcrate side-by-side on Microsoft-hosted Ubuntu agents (`azure-pipelines.yml`):
+
+```yaml
+trigger:
+  - main
+
+pool:
+  vmImage: ubuntu-latest
+
+resources:
+  containers:
+    - container: distribution
+      image: registry:3.0.0
+    - container: azcrate
+      image: ghcr.io/monk-eee/azcrate:0.1.2
+      ports:
+        - 10060:10060
+        - 10061:10061
+
+services:
+  distribution: distribution
+  azcrate: azcrate
+
+steps:
+  - script: |
+      curl --noproxy 127.0.0.1 --fail --retry 15 --retry-connrefused http://127.0.0.1:10061/readyz
+    displayName: Wait for Azcrate
+  - script: dotnet test
+    displayName: Run OCI / ACR integration tests
+    env:
+      ACR_ENDPOINT: https://127.0.0.1:10060
 ```
 
 ## Default ports
