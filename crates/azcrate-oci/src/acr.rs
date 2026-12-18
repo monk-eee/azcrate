@@ -240,6 +240,12 @@ pub struct AcrManifestAttributes {
     pub image_size: u64,
     #[serde(rename = "mediaType")]
     pub media_type: String,
+    #[serde(
+        rename = "configMediaType",
+        skip_serializing_if = "Option::is_none",
+        default
+    )]
+    pub config_media_type: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]

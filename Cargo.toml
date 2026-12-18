@@ -31,6 +31,7 @@ azuniverse-trace = { version = "=0.2.1" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio"] }
 base64 = "0.23"
+bolero = "0.13"
 bytes = "1"
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
