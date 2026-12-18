@@ -5,6 +5,7 @@ pub mod access;
 pub mod acr_handler;
 pub mod cli;
 pub mod conformance;
+pub mod host_reg;
 pub mod launcher_exec;
 pub mod metrics;
 pub mod oci_client;
@@ -14,6 +15,7 @@ pub mod tls;
 pub mod upstream;
 
 use crate::access::{AccessPolicy, admin_extension_routes};
+use crate::host_reg::HostRegistration;
 use crate::metrics::RegistryMetrics;
 use crate::oci_client::OciClient;
 use crate::registry::{DEFAULT_MAX_CONCURRENT_REQUESTS, ProxyState, dispatch};
@@ -81,6 +83,8 @@ pub struct ServerOptions {
     pub max_concurrent_requests: usize,
     /// Upstream header timeout.
     pub header_timeout: Duration,
+    /// Optional loopback `azuniverse` host admin URL (`AZUNIVERSE_ADMIN_URL`) for opt-in discovery registration.
+    pub host_admin_url: Option<String>,
 }
 
 impl ServerOptions {
@@ -104,6 +108,7 @@ impl ServerOptions {
             test_clock: None,
             max_concurrent_requests: DEFAULT_MAX_CONCURRENT_REQUESTS,
             header_timeout: DEFAULT_HEADER_TIMEOUT,
+            host_admin_url: None,
         }
     }
 }
@@ -119,14 +124,19 @@ pub struct RunningServer {
     pub metrics: Arc<RegistryMetrics>,
     pub readiness: Readiness,
     pub shutdown: Shutdown,
+    host_registration: Option<HostRegistration>,
     data_task: azuniverse_runtime::anyspawn::JoinHandle<()>,
     admin_task: azuniverse_runtime::anyspawn::JoinHandle<()>,
     probe_task: azuniverse_runtime::anyspawn::JoinHandle<()>,
 }
 
 impl RunningServer {
-    /// Signals graceful shutdown and awaits drain of both listeners.
+    /// Signals graceful shutdown, deregisters from any supervising `azuniverse` host,
+    /// and awaits drain of both listeners.
     pub async fn stop(self) {
+        if let Some(reg) = &self.host_registration {
+            reg.deregister().await;
+        }
         self.shutdown.trigger();
         let _ = self.data_task.await;
         let _ = self.admin_task.await;
@@ -348,6 +358,13 @@ pub async fn start_server(
         }
     });
 
+    let host_registration = match options.host_admin_url.as_deref() {
+        Some(url) if !url.trim().is_empty() => {
+            HostRegistration::register(url, admin_addr, &external_origin, data_addr.port()).await
+        }
+        _ => None,
+    };
+
     info!(
         data_url = %external_origin,
         admin_addr = %admin_addr,
@@ -364,6 +381,7 @@ pub async fn start_server(
         metrics,
         readiness,
         shutdown,
+        host_registration,
         data_task,
         admin_task,
         probe_task,

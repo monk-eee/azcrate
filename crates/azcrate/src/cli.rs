@@ -1,7 +1,8 @@
 //! `azcrate` command-line interface built directly on `azuniverse-runtime`.
 
-use crate::access::{AccessPolicy, BasicCredential};
+use crate::access::{AccessPolicy, BasicCredential, BearerValidator};
 use crate::conformance;
+use crate::host_reg;
 use crate::launcher_exec::{start_owned, stop_owned};
 use crate::oci_client::OciClient;
 use crate::seed_runner::apply_seed_file;
@@ -12,7 +13,10 @@ use azcrate_oci::launcher::EnginePreference;
 use azcrate_oci::oci::Origin;
 use azuniverse_clock::{Clock, SystemClock, TestClock};
 use azuniverse_faults::Faults;
-use azuniverse_identity::{KeySet, ValidationMode, Validator, ValidatorConfig};
+use azuniverse_identity::{
+    JwksCache, KeySet, RemoteJwksOptions, RemoteJwksValidator, ValidationMode, Validator,
+    ValidatorConfig,
+};
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
 use azuniverse_runtime::{
     ConformanceCommand, RuntimeArgs, RuntimeDefaults, Shutdown, admin_get, init_logging,
@@ -131,8 +135,11 @@ struct ServeCmd {
     #[arg(long = "basic-writer", value_name = "USER:PASS")]
     basic_writers: Vec<String>,
     /// Local JWKS JSON file path for `--auth jwks`.
-    #[arg(long = "jwks-file", value_name = "PATH")]
+    #[arg(long = "jwks-file", value_name = "PATH", conflicts_with = "jwks_url")]
     jwks_file: Option<PathBuf>,
+    /// Live remote JWKS URL for `--auth jwks` (auto-refreshes across Azguard key rotations).
+    #[arg(long = "jwks-url", value_name = "URL", conflicts_with = "jwks_file")]
+    jwks_url: Option<String>,
     /// Accepted JWT issuer(s) for `--auth jwks` (repeatable).
     #[arg(long = "issuer", value_name = "ISSUER")]
     issuers: Vec<String>,
@@ -314,7 +321,8 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
         .fault_injection
         .then(|| Arc::new(Faults::new(runtime.fault_seed.unwrap_or(0))));
 
-    let access = build_access_policy(&cmd, runtime.bind.is_loopback(), Arc::clone(&clock))?;
+    // Validate --jwks-url eagerly so CLI errors surface before spawning listeners.
+    let jwks_url = cmd.jwks_url.as_deref().map(parse_jwks_url).transpose()?;
 
     // Default to trusted HTTPS via azuniverse-tls unless --allow-insecure-http is explicitly set.
     let tls = if cmd.allow_insecure_http {
@@ -329,10 +337,10 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
             cmd.tls_cert.is_some() || cmd.tls_key.is_some() || cmd.tls_pfx.is_some();
         azuniverse_tls::Settings::resolve(
             azuniverse_tls::TlsOptions {
-                cert: cmd.tls_cert,
-                key: cmd.tls_key,
-                pfx: cmd.tls_pfx,
-                pfx_password: cmd.tls_pfx_password,
+                cert: cmd.tls_cert.clone(),
+                key: cmd.tls_key.clone(),
+                pfx: cmd.tls_pfx.clone(),
+                pfx_password: cmd.tls_pfx_password.clone(),
                 generate: (!has_explicit_tls).then_some(true),
             },
             azuniverse_tls::TlsOptions::default(),
@@ -340,8 +348,17 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
         .into_app_err("invalid TLS configuration")?
     };
 
+    let host_admin_url = std::env::var(host_reg::ADMIN_URL_ENV).ok();
+
     let boot = BootOptions::new("azcrate");
     block_on_with(&boot, |_| async move {
+        let access = build_access_policy(
+            &cmd,
+            jwks_url,
+            runtime.bind.is_loopback(),
+            Arc::clone(&clock),
+        )?;
+
         let shutdown = Shutdown::new();
         let sig_shutdown = shutdown.clone();
         let stdin_eof = cmd.shutdown_on_stdin_eof;
@@ -366,6 +383,7 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
             test_clock,
             max_concurrent_requests: cmd.max_concurrent,
             header_timeout: Duration::from_secs(cmd.upstream_timeout_secs.max(1)),
+            host_admin_url,
         };
 
         let server = start_server(options, shutdown.clone()).await?;
@@ -376,11 +394,49 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
     .into_app_err("Azcrate runtime exited with error")?
 }
 
+/// Validates `--jwks-url`: requires `https://` unless pointing at loopback (`localhost`, `127.0.0.1`, `[::1]`).
+fn parse_jwks_url(raw: &str) -> Result<azuniverse_http::Uri, AppError> {
+    let uri = raw
+        .parse::<http::Uri>()
+        .into_app_err("--jwks-url is not a valid URL")?;
+    let scheme = uri
+        .scheme_str()
+        .ok_or_else(|| AppError::new("--jwks-url must include http:// or https://"))?;
+    let host = uri
+        .host()
+        .ok_or_else(|| AppError::new("--jwks-url must include a host"))?;
+    let is_loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(|c| c == '[' || c == ']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    match scheme {
+        "https" => {}
+        "http" if is_loopback => {}
+        "http" => {
+            return Err(AppError::new(
+                "--jwks-url must use https:// unless it points at loopback",
+            ));
+        }
+        _ => {
+            return Err(AppError::new("--jwks-url must include http:// or https://"));
+        }
+    }
+    azuniverse_http::Uri::try_from(raw).into_app_err("--jwks-url is not a valid URL")
+}
+
 fn build_access_policy(
     cmd: &ServeCmd,
+    jwks_url: Option<azuniverse_http::Uri>,
     loopback: bool,
     clock: Arc<dyn Clock>,
 ) -> Result<AccessPolicy, AppError> {
+    if !matches!(cmd.auth, AuthArg::Jwks) && (cmd.jwks_file.is_some() || jwks_url.is_some()) {
+        return Err(AppError::new(
+            "--jwks-file and --jwks-url require --auth jwks",
+        ));
+    }
+
     if matches!(cmd.auth, AuthArg::Off)
         && cmd.basic_readers.is_empty()
         && cmd.basic_writers.is_empty()
@@ -413,14 +469,6 @@ fn build_access_policy(
             None
         }
         AuthArg::Jwks => {
-            let jwks_path = cmd
-                .jwks_file
-                .as_ref()
-                .ok_or_else(|| AppError::new("--auth jwks requires --jwks-file <PATH>"))?;
-            let jwks_json =
-                std::fs::read_to_string(jwks_path).into_app_err("failed to read --jwks-file")?;
-            let keyset = KeySet::from_jwks(jwks_json.as_bytes())
-                .into_app_err("invalid JWKS JSON in --jwks-file")?;
             let cfg = ValidatorConfig {
                 mode: ValidationMode::Jwks,
                 issuers: cmd.issuers.clone(),
@@ -429,9 +477,31 @@ fn build_access_policy(
             };
             cfg.check(loopback)
                 .into_app_err("invalid JWKS validator configuration")?;
-            let validator = Validator::new(cfg, keyset, clock)
-                .into_app_err("failed to initialize JWKS validator")?;
-            Some(Arc::new(validator))
+
+            if let Some(uri) = jwks_url {
+                let remote_opts = RemoteJwksOptions::default();
+                let http_clock = tick::Clock::new_tokio();
+                let client = azuniverse_http::client(&http_clock, remote_opts.attempt_timeout)
+                    .into_app_err("failed to build outbound HTTP client for --jwks-url")?;
+                let cache = Arc::new(
+                    JwksCache::new(client, uri, http_clock, remote_opts)
+                        .into_app_err("failed to configure --jwks-url cache")?,
+                );
+                let remote = RemoteJwksValidator::new(cfg, cache, clock)
+                    .into_app_err("failed to initialize remote JWKS validator")?;
+                Some(BearerValidator::Remote(Arc::new(remote)))
+            } else {
+                let jwks_path = cmd.jwks_file.as_ref().ok_or_else(|| {
+                    AppError::new("--auth jwks requires --jwks-file <PATH> or --jwks-url <URL>")
+                })?;
+                let jwks_json = std::fs::read_to_string(jwks_path)
+                    .into_app_err("failed to read --jwks-file")?;
+                let keyset = KeySet::from_jwks(jwks_json.as_bytes())
+                    .into_app_err("invalid JWKS JSON in --jwks-file")?;
+                let validator = Validator::new(cfg, keyset, clock)
+                    .into_app_err("failed to initialize JWKS validator")?;
+                Some(BearerValidator::Static(Arc::new(validator)))
+            }
         }
     };
 
