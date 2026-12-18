@@ -22,14 +22,15 @@ fn bounded_seed_verifies_hash_is_idempotent_and_protects_pinned_tags() -> Result
         let backend = common::MockOciBackend::start().await?;
 
         let fixture_dir = TempDir::new()?;
-        let fixtures_sub = fixture_dir.path().join("fixtures");
+        let fixture_root = std::fs::canonicalize(fixture_dir.path())?;
+        let fixtures_sub = fixture_root.join("fixtures");
         std::fs::create_dir_all(&fixtures_sub)?;
         let v1_path = fixtures_sub.join("tool.tar");
         let v1_bytes = b"synthetic-seed-tool-v1-bytes";
         std::fs::write(&v1_path, v1_bytes)?;
         let v1_sha = sha256_hex(v1_bytes);
 
-        let seed_toml_path = fixture_dir.path().join("seed.toml");
+        let seed_toml_path = fixture_root.join("seed.toml");
         std::fs::write(
             &seed_toml_path,
             format!(
