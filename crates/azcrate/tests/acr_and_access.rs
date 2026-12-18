@@ -473,23 +473,22 @@ fn jwks_url_auto_refreshes_across_key_rotation_without_restart() -> Result<(), A
         let jwks_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let jwks_addr = jwks_listener.local_addr()?;
         let jwks_shutdown = Shutdown::new();
-        let jwks_router = axum::Router::new().route(
-            "/discovery/v2.0/keys",
-            axum::routing::get({
-                let doc = Arc::clone(&jwks_doc);
-                move || {
-                    let doc = Arc::clone(&doc);
-                    async move {
-                        let body = doc.read().expect("jwks read").clone();
-                        (
-                            axum::http::StatusCode::OK,
-                            [(axum::http::header::CONTENT_TYPE, "application/json")],
-                            body,
-                        )
-                    }
-                }
-            }),
-        );
+        async fn serve_jwks(
+            axum::extract::State(doc): axum::extract::State<Arc<std::sync::RwLock<String>>>,
+        ) -> axum::response::Response {
+            use axum::response::IntoResponse as _;
+            let body = doc.read().expect("jwks read").clone();
+            (
+                axum::http::StatusCode::OK,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                body,
+            )
+                .into_response()
+        }
+
+        let jwks_router = axum::Router::new()
+            .route("/discovery/v2.0/keys", axum::routing::get(serve_jwks))
+            .with_state(Arc::clone(&jwks_doc));
         let jwks_task = azuniverse_runtime::exec::spawn(azuniverse_runtime::serve_arty(
             jwks_listener,
             jwks_router,
