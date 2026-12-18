@@ -4,9 +4,12 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-18
+
 - **Live `--jwks-url` auto-refresh**: `--auth jwks` now accepts `--jwks-url <URL>` (backed by `azuniverse_identity::RemoteJwksValidator`) to auto-refresh across Azguard key rotations without restarting Azcrate.
 - **Azuniverse Workbench UI discovery**: opt-in loopback registration via `AZUNIVERSE_ADMIN_URL` (`POST /discovery/register` + graceful `DELETE /discovery/register/azcrate`) so Azcrate appears live in the Azuniverse `v0.3.0` Registry Explorer.
-- **Multi-arch GHCR container publishing**: `release.yml` and `Dockerfile` (`prebuilt` stage + distroless `HEALTHCHECK`) now build and attest `linux/amd64` + `linux/arm64` images to `ghcr.io/monk-eee/azcrate` on tagged releases.
+- **Live Azure ACR evidence replay**: added offline differential replay suite (`crates/azcrate/tests/live_acr_differential.rs`) verifying Azcrate against archived live Azure Container Registry Basic captures.
+- **Multi-arch GHCR container publishing**: `release.yml` and `Dockerfile` (`prebuilt` stage + distroless `HEALTHCHECK`) now build, push, and attest `linux/amd64` + `linux/arm64` images at `ghcr.io/monk-eee/azcrate:0.1.2`.
 
 ## [0.1.1] - 2026-12-18
 
