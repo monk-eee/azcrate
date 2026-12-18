@@ -123,8 +123,9 @@ fn trusted_https_with_scoped_local_ca_serves_oci_v2() -> Result<(), AppError> {
     block_on_with(&boot, |_| async {
         let backend = common::MockOciBackend::start().await?;
         let dir = TempDir::new()?;
+        let dir_path = std::fs::canonicalize(dir.path())?;
         let mut opts = ServerOptions::ephemeral_http(backend.origin.clone());
-        opts.location = Some(dir.path().to_path_buf());
+        opts.location = Some(dir_path);
         opts.tls = Some(TlsSettings::Generate);
         opts.tls_hosts = vec!["registry.internal.test".to_owned()];
 
