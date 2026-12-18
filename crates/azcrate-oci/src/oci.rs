@@ -424,6 +424,7 @@ impl OciErrorEnvelope {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManifestSummary {
     pub media_type: String,
+    pub config_media_type: Option<String>,
     pub config_digest: Option<String>,
     pub total_size: u64,
     pub platform_architecture: Option<String>,
@@ -432,6 +433,8 @@ pub struct ManifestSummary {
 
 #[derive(Debug, Deserialize)]
 struct RawDescriptor {
+    #[serde(rename = "mediaType", default)]
+    media_type: Option<String>,
     #[serde(default)]
     digest: Option<String>,
     #[serde(default)]
@@ -478,11 +481,13 @@ pub fn parse_manifest_summary(
         .unwrap_or_else(|| MEDIA_TYPE_OCI_MANIFEST.to_owned());
 
     let mut total_size = u64::try_from(raw_bytes.len()).unwrap_or(u64::MAX);
+    let mut config_media_type = None;
     let mut config_digest = None;
     let mut platform_architecture = None;
     let mut platform_os = None;
 
     if let Some(cfg) = parsed.config {
+        config_media_type = cfg.media_type.filter(|s| !s.is_empty());
         config_digest = cfg.digest;
         total_size = total_size.saturating_add(cfg.size.unwrap_or(0));
     }
@@ -505,6 +510,7 @@ pub fn parse_manifest_summary(
 
     Ok(ManifestSummary {
         media_type,
+        config_media_type,
         config_digest,
         total_size,
         platform_architecture,

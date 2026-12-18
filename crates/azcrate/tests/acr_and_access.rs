@@ -129,7 +129,7 @@ fn acr_catalog_tags_and_manifests_follow_sdk_wire_contract() -> Result<(), AppEr
         assert!(tags[0].get("changeableAttributes").is_none());
 
         // 3. /acr/v1/alpha/service/_manifests
-        let (st, _, body) = client
+        let (st, m_hdrs, body) = client
             .upstream()
             .get_bounded(
                 Method::GET,
@@ -138,11 +138,21 @@ fn acr_catalog_tags_and_manifests_follow_sdk_wire_contract() -> Result<(), AppEr
             )
             .await?;
         assert_eq!(st, StatusCode::OK);
+        assert_eq!(
+            m_hdrs
+                .get("docker-distribution-api-version")
+                .and_then(|v| v.to_str().ok()),
+            Some("registry/2.0")
+        );
         let manifests_json: serde_json::Value = serde_json::from_slice(&body)?;
         let manifests = manifests_json["manifests"]
             .as_array()
             .ok_or_else(|| AppError::new("missing manifests array"))?;
         assert_eq!(manifests.len(), 1);
+        assert_eq!(
+            manifests[0]["configMediaType"],
+            json!("application/vnd.oci.image.config.v1+json")
+        );
         assert_eq!(manifests[0]["architecture"], json!("amd64"));
         assert_eq!(manifests[0]["os"], json!("linux"));
         assert_eq!(manifests[0]["tags"], json!(["1.0.0", "2.0.0"]));

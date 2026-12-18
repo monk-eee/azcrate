@@ -56,7 +56,7 @@ pub async fn handle_acr_request(state: &Arc<ProxyState>, req: Request<Body>) -> 
 
     let (query, api_version) = parse_query(&query_str);
 
-    match route {
+    let mut resp = match route {
         AcrRoute::Catalog => handle_catalog(state, &path, &query, api_version.as_deref()).await,
         AcrRoute::TagsList { repository } => {
             handle_tags_list(state, &path, &repository, &query, api_version.as_deref()).await
@@ -73,7 +73,12 @@ pub async fn handle_acr_request(state: &Arc<ProxyState>, req: Request<Body>) -> 
         AcrRoute::Unsupported { reason } => {
             acr_error(StatusCode::NOT_IMPLEMENTED, "UNSUPPORTED", reason)
         }
-    }
+    };
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("docker-distribution-api-version"),
+        HeaderValue::from_static("registry/2.0"),
+    );
+    resp
 }
 
 async fn handle_catalog(
@@ -438,6 +443,7 @@ async fn fetch_manifest_attributes(
         digest: computed,
         image_size: summary.total_size,
         media_type: summary.media_type,
+        config_media_type: summary.config_media_type,
         tags,
         architecture,
         os,
