@@ -4,6 +4,11 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-18
+
+- **Azuniverse `0.3.0` + Oxidizer lockstep**: upgraded all 8 `azuniverse-*` platform crate pins from `=0.2.1` to `=0.3.0` (Oxidizer `arty 0.8`, `anyspawn 0.13`, `bytesbuf 0.16`, `fetch 0.23`, `tick 0.11`, `observed 0.32`).
+- **Release channels & hygiene**: documented GitHub Releases, crates.io (`cargo install azcrate --locked`), and Homebrew (`brew install monk-eee/tap/azcrate`) installation paths, added the push-scoped Release badge, and ignored local `.env` files in `.gitignore`.
+
 ## [0.1.0] - 2026-12-18
 
 - **Streaming OCI Distribution v2 facade** on `azuniverse-* =0.2.1` and `arty` fronting a digest-pinned CNCF Distribution `3.0.0` backend, with zero full-layer buffering (2–3 MiB RSS delta on a 256 MiB transfer), default trusted HTTPS via `azuniverse-tls`, strict backend-only `Location`/`Link` rewriting, and zero client credential forwarding.
