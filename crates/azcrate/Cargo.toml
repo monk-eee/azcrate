@@ -1,6 +1,6 @@
 [package]
 name = "azcrate"
-description = "Local Azure Container Registry (ACR) and OCI compatibility facade built on Azuniverse"
+description = "Local Azure Container Registry and OCI compatibility facade built on Azuniverse"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
