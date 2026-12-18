@@ -396,7 +396,9 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
 
 /// Validates `--jwks-url`: requires `https://` unless pointing at loopback (`localhost`, `127.0.0.1`, `[::1]`).
 fn parse_jwks_url(raw: &str) -> Result<azuniverse_http::Uri, AppError> {
-    let uri: http::Uri = raw.parse().into_app_err("--jwks-url is not a valid URL")?;
+    let uri = raw
+        .parse::<http::Uri>()
+        .into_app_err("--jwks-url is not a valid URL")?;
     let scheme = uri
         .scheme_str()
         .ok_or_else(|| AppError::new("--jwks-url must include http:// or https://"))?;
