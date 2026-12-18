@@ -4,13 +4,9 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
-### Added
+## [0.1.0] - 2026-12-18
 
-- Initial `v0.1.0` two-crate workspace (`azcrate-oci` and `azcrate`) pinned to `azuniverse-* =0.2.1` and `arty`.
-- Recorded backend-only control experiment verifying CNCF Distribution `3.0.0` with ORAS `v1.2.3`.
-- Streaming OCI Distribution v2 facade (`GET /v2/`, manifests, blobs with `206`/`416` ranges, monolithic and chunked uploads, `tags/list`, strict backend-only `Location`/`Link` rewriting, hop-by-hop & credential header stripping) verified at 2–3 MiB RSS delta on a 256 MiB layer transfer.
-- Azure Container Registry data-plane subset (`GET /acr/v1/_catalog`, `/_tags`, `/_tags/{ref}`, `/_manifests`, `/_manifests/{digest}`) with `n`/`last`/`Link` pagination and explicit `501 UNSUPPORTED` errors.
-- Opt-in deterministic fault injection (`429 Retry-After`, `503`, interrupted mid-stream download) and opt-in local identity (Basic + Azguard/JWKS reader/writer RBAC with `TestClock` expiry).
-- Bounded TOML `[[artifact]]` seeding via `azuniverse-seed` with pre-upload SHA-256 verification, idempotency, and pinned-tag conflict protection.
-- Optional shell-free `azcrate up` / `azcrate down` launcher probing Podman then Docker with strict owner-ID verification.
-- Declarative FSTOP pack (`fstop/pack.yaml`), Smokey suite (`smokey/suite.yaml`), distroless `Dockerfile`, and CI live integration lane against pinned Distribution `3.0.0` and ORAS `v1.2.3`.
+- **Streaming OCI Distribution v2 facade** on `azuniverse-* =0.2.1` and `arty` fronting a digest-pinned CNCF Distribution `3.0.0` backend, with zero full-layer buffering (2–3 MiB RSS delta on a 256 MiB transfer), default trusted HTTPS via `azuniverse-tls`, strict backend-only `Location`/`Link` rewriting, and zero client credential forwarding.
+- **Azure Container Registry data-plane subset** (`/acr/v1/_catalog`, `/_tags`, `/_tags/{ref}`, `/_manifests`, `/_manifests/{digest}`) with percent-encoded nested repository/digest decoding, `configMediaType`, `docker-distribution-api-version: registry/2.0`, pagination, and explicit `400`/`501 UNSUPPORTED` errors without fabricating timestamps or writable attributes — verified live against unmodified `.NET 10` `Azure.Containers.ContainerRegistry 1.2.0`, ORAS `v1.2.3`, ordinary Docker image push/pull, and 10 sanitized live-Azure ACR captures.
+- **Deterministic faults, opt-in local identity, and bounded seeding**: loopback `/faults` (`429 Retry-After`, `503`, interrupted mid-stream downloads with clean digest recovery), Basic and Azguard/JWKS reader/writer RBAC with `TestClock` expiry, and idempotent `azuniverse-seed` TOML artifact seeding with SHA-256 verification and pinned-tag conflict protection.
+- **Operations & packaging**: shell-free `azcrate up`/`down [--clean]` launcher with strict owner-ID verification, declarative FSTOP pack (`fstop/pack.yaml`) + Smokey suite (`smokey/suite.yaml`), distroless `Dockerfile`, Bolero parser fuzzing + nightly `quality.yml`, and cross-platform release/Homebrew/crates.io workflows.
