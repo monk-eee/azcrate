@@ -469,9 +469,7 @@ fn jwks_url_auto_refreshes_across_key_rotation_without_restart() -> Result<(), A
             clock.clone(),
         );
 
-        let jwks_doc = Arc::new(std::sync::RwLock::new(
-            String::from_utf8(issuer1.jwks()).expect("valid jwks json"),
-        ));
+        let jwks_doc = Arc::new(std::sync::RwLock::new(issuer1.jwks()));
         let jwks_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let jwks_addr = jwks_listener.local_addr()?;
         let jwks_shutdown = Shutdown::new();
@@ -502,7 +500,7 @@ fn jwks_url_auto_refreshes_across_key_rotation_without_restart() -> Result<(), A
             azuniverse_http::Uri::try_from(format!("http://{jwks_addr}/discovery/v2.0/keys"))
                 .expect("jwks uri");
         let remote_opts = RemoteJwksOptions {
-            min_refresh_interval: Duration::ZERO,
+            miss_interval: Duration::ZERO,
             ..RemoteJwksOptions::default()
         };
         let http_clock = tick::Clock::new_tokio();
@@ -549,8 +547,7 @@ fn jwks_url_auto_refreshes_across_key_rotation_without_restart() -> Result<(), A
         assert_eq!(client1.check_v2().await?, StatusCode::OK);
 
         // Rotate mock Azguard JWKS to key 2 without restarting Azcrate.
-        *jwks_doc.write().expect("jwks write") =
-            String::from_utf8(issuer2.jwks()).expect("valid jwks json");
+        *jwks_doc.write().expect("jwks write") = issuer2.jwks();
 
         let tok2 = issuer2.mint(&MintRequest {
             audience: "https://containerregistry.azure.net".to_owned(),
