@@ -8,7 +8,7 @@ use crate::oci_client::OciClient;
 use crate::registry::ALLOW_UPSTREAM_DELETES_ENV;
 use crate::request_guard::{ALLOW_HOST_ENV, ALLOW_ORIGIN_ENV};
 use crate::seed_runner::apply_seed_file;
-use crate::upstream::{DEFAULT_HEADER_TIMEOUT, with_causes};
+use crate::upstream::DEFAULT_HEADER_TIMEOUT;
 use crate::{DEFAULT_ADMIN_PORT, DEFAULT_PORT, ServerOptions, start_server};
 use azcrate_oci::access::RegistryRole;
 use azcrate_oci::launcher::EnginePreference;
@@ -326,10 +326,9 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
     .into_app_err("unsafe bind configuration")?;
 
     init_logging(&runtime.log).map_err(|error| {
-        let reason = with_causes(&error);
         AppError::new(match &runtime.log.file {
-            Some(path) => format!("--log-file {}: {reason}", path.display()),
-            None => reason,
+            Some(path) => format!("--log-file {}: {error}", path.display()),
+            None => error.to_string(),
         })
     })?;
     if !runtime.seismograph_monitor {
