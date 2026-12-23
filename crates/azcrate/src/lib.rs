@@ -18,7 +18,7 @@ use crate::access::{AccessPolicy, admin_extension_routes};
 use crate::host_reg::HostRegistration;
 use crate::metrics::RegistryMetrics;
 use crate::oci_client::OciClient;
-use crate::registry::{DEFAULT_MAX_CONCURRENT_REQUESTS, ProxyState, dispatch};
+use crate::registry::{DEFAULT_MAX_CONCURRENT_REQUESTS, ProxyState, check_host, dispatch};
 use crate::seed_runner::apply_seed_file;
 use crate::tls::{TlsListener, prepare_tls};
 use crate::upstream::{DEFAULT_HEADER_TIMEOUT, UpstreamClient};
@@ -29,7 +29,8 @@ use azuniverse_clock::{Clock, SystemClock, TestClock};
 use azuniverse_faults::Faults;
 use azuniverse_runtime::exec::{spawn, spawn_blocking};
 use azuniverse_runtime::{
-    Admin, HealthRegistry, HealthStatus, Readiness, Shutdown, bind_admin, serve_admin, serve_arty,
+    Admin, AdminAccess, AllowedHost, DataHosts, HealthRegistry, HealthStatus, Readiness, Shutdown,
+    bind_admin, serve_admin, serve_arty,
 };
 use azuniverse_tls::Settings as TlsSettings;
 use ohno::{AppError, IntoAppError as _};
@@ -85,6 +86,10 @@ pub struct ServerOptions {
     pub header_timeout: Duration,
     /// Optional loopback `azuniverse` host admin URL (`AZUNIVERSE_ADMIN_URL`) for opt-in discovery registration.
     pub host_admin_url: Option<String>,
+    /// Extra names the registry listener answers to.
+    pub allow_hosts: Vec<AllowedHost>,
+    /// Who may call the admin listener.
+    pub admin_access: AdminAccess,
 }
 
 impl ServerOptions {
@@ -109,6 +114,8 @@ impl ServerOptions {
             max_concurrent_requests: DEFAULT_MAX_CONCURRENT_REQUESTS,
             header_timeout: DEFAULT_HEADER_TIMEOUT,
             host_admin_url: None,
+            allow_hosts: Vec::new(),
+            admin_access: AdminAccess::new(),
         }
     }
 }
@@ -294,6 +301,7 @@ pub async fn start_server(
         Arc::clone(&metrics),
     );
     let admin = Admin::new("azcrate", env!("CARGO_PKG_VERSION"))
+        .with_access(options.admin_access)
         .with_readiness(readiness.clone())
         .with_health(health_registry)
         .with_clock(Arc::clone(&options.clock))
@@ -310,7 +318,18 @@ pub async fn start_server(
         metrics: Arc::clone(&metrics),
         concurrency: Arc::new(Semaphore::new(options.max_concurrent_requests.max(1))),
     });
-    let data_router = Router::new().fallback(dispatch).with_state(proxy_state);
+    // The operator already gave these names; a hosts file may also map a real registry name here.
+    let hosts = DataHosts::new()
+        .allow_hosts(options.allow_hosts)
+        .allow_certificate_names(options.tls_hosts.iter().map(String::as_str))
+        .allow_certificate_names([external_origin.host(), "*.azurecr.io"]);
+    let data_router = Router::new()
+        .fallback(dispatch)
+        .with_state(proxy_state)
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::new(hosts),
+            check_host,
+        ));
 
     let admin_shutdown = shutdown.clone();
     let admin_task = spawn(async move {

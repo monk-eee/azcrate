@@ -4,6 +4,21 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- **Azcrate refuses requests that other websites send or redirect to it.**
+  Upgrade if you run Azcrate 0.1.2 or earlier.
+- **Admin listener:** answers `localhost`, `127.0.0.1` and `[::1]` on any
+  published port, and refuses requests from web pages on another address. To
+  call it by another name, such as `http://azcrate:10061`, start Azcrate with
+  `--allow-admin-host azcrate` or set `AZCRATE_ALLOW_ADMIN_HOST`. `/healthz` and
+  `/readyz` still answer any name.
+- **Registry listener:** answers `localhost`, IP addresses, single-label names
+  such as `azcrate`, names ending in `.localhost`, `.internal`, `.local` or
+  `.invalid`, `*.azurecr.io`, and the names in `--external-origin` and
+  `--tls-host`. Anything else gets 403. Add other names with `--allow-host` or
+  `AZCRATE_ALLOW_HOST`.
+
 ## [0.1.2] - 2026-12-18
 
 - **Live `--jwks-url` auto-refresh**: `--auth jwks` now accepts `--jwks-url <URL>` (backed by `azuniverse_identity::RemoteJwksValidator`) to auto-refresh across Azguard key rotations without restarting Azcrate.

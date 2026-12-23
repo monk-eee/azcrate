@@ -13,6 +13,7 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::IntoResponse as _;
 use azcrate_oci::oci::{
     OciErrorEnvelope, Origin, is_hop_by_hop, map_link, map_location, parse_connection_tokens,
@@ -20,6 +21,7 @@ use azcrate_oci::oci::{
 };
 use azuniverse_clock::Clock;
 use azuniverse_faults::{Faults, Outcome};
+use azuniverse_runtime::DataHosts;
 use azuniverse_trace::RequestId;
 use bytes::Bytes;
 use http_body::{Body as HttpBody, Frame, SizeHint};
@@ -41,6 +43,25 @@ pub struct ProxyState {
     pub clock: Arc<dyn Clock>,
     pub metrics: Arc<RegistryMetrics>,
     pub concurrency: Arc<Semaphore>,
+}
+
+/// Refuses host names that another website could point at this registry.
+pub(crate) async fn check_host(
+    State(hosts): State<Arc<DataHosts>>,
+    req: Request<Body>,
+    next: Next,
+) -> Response<Body> {
+    if hosts.check(req.uri(), req.headers()).is_ok() {
+        return next.run(req).await;
+    }
+    error_response(
+        StatusCode::FORBIDDEN,
+        "DENIED",
+        "Azcrate does not answer to this host name. Use localhost or 127.0.0.1, or start Azcrate \
+         with --allow-host NAME or AZCRATE_ALLOW_HOST=NAME.",
+        None,
+        &RequestId::new_v4().to_string(),
+    )
 }
 
 /// Primary data-plane entrypoint serving `/v2/...` (streaming OCI) and `/acr/v1/...` (ACR).

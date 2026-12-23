@@ -20,15 +20,15 @@ publish = ["crates-io"]
 azcrate-oci = { version = "=0.1.2", path = "crates/azcrate-oci" }
 
 # Published Azuniverse platform crates (exact pins; never git dependencies).
-azuniverse-clock = { version = "=0.3.0", default-features = false }
-azuniverse-faults = { version = "=0.3.0" }
-azuniverse-http = { version = "=0.3.0" }
-azuniverse-identity = { version = "=0.3.0" }
-azuniverse-runtime = { version = "=0.3.0" }
-azuniverse-seed = { version = "=0.3.0", default-features = false }
-azuniverse-testkit = { version = "=0.3.0" }
-azuniverse-tls = { version = "=0.3.0" }
-azuniverse-trace = { version = "=0.3.0" }
+azuniverse-clock = { version = "=0.3.4", default-features = false }
+azuniverse-faults = { version = "=0.3.4" }
+azuniverse-http = { version = "=0.3.4" }
+azuniverse-identity = { version = "=0.3.4" }
+azuniverse-runtime = { version = "=0.3.4" }
+azuniverse-seed = { version = "=0.3.4", default-features = false }
+azuniverse-testkit = { version = "=0.3.4" }
+azuniverse-tls = { version = "=0.3.4" }
+azuniverse-trace = { version = "=0.3.4" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio"] }
 base64 = "0.23"

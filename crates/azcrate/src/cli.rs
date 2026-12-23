@@ -19,8 +19,8 @@ use azuniverse_identity::{
 };
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
 use azuniverse_runtime::{
-    ConformanceCommand, RuntimeArgs, RuntimeDefaults, Shutdown, admin_get, init_logging,
-    shutdown_on_signal, validate_bind_safety,
+    AdminAccessArgs, AllowedHost, ConformanceCommand, RuntimeArgs, RuntimeDefaults, Shutdown,
+    admin_get, init_logging, shutdown_on_signal, validate_bind_safety,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ohno::{AppError, IntoAppError as _};
@@ -28,6 +28,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Comma-separated names added to `--allow-host`.
+const ALLOW_HOST_ENV: &str = "AZCRATE_ALLOW_HOST";
+/// Comma-separated names added to `--allow-admin-host`.
+const ALLOW_ADMIN_HOST_ENV: &str = "AZCRATE_ALLOW_ADMIN_HOST";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -152,6 +157,13 @@ struct ServeCmd {
     /// Upstream response header timeout in seconds.
     #[arg(long, default_value_t = 30)]
     upstream_timeout_secs: u64,
+    /// Trust an extra Host name on the registry listener (no port, repeatable). Adds to
+    /// `AZCRATE_ALLOW_HOST`. Local, private, `*.azurecr.io`, `--external-origin` and `--tls-host`
+    /// names need no flag.
+    #[arg(long, value_name = "NAME")]
+    allow_host: Vec<AllowedHost>,
+    #[command(flatten)]
+    access: AdminAccessArgs,
     /// Gracefully stop when standard input closes.
     #[arg(long)]
     shutdown_on_stdin_eof: bool,
@@ -349,6 +361,17 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
     };
 
     let host_admin_url = std::env::var(host_reg::ADMIN_URL_ENV).ok();
+    let env = |name| std::env::var(name).unwrap_or_default();
+    let mut allow_hosts = cmd.allow_host.clone();
+    allow_hosts.extend(
+        AllowedHost::parse_list(&env(ALLOW_HOST_ENV))
+            .into_app_err_with(|| format!("invalid {ALLOW_HOST_ENV}"))?,
+    );
+    let admin_access = cmd
+        .access
+        .clone()
+        .resolve(Some(&env(ALLOW_ADMIN_HOST_ENV)))
+        .into_app_err_with(|| format!("invalid {ALLOW_ADMIN_HOST_ENV}"))?;
 
     let boot = BootOptions::new("azcrate");
     block_on_with(&boot, |_| async move {
@@ -384,6 +407,8 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
             max_concurrent_requests: cmd.max_concurrent,
             header_timeout: Duration::from_secs(cmd.upstream_timeout_secs.max(1)),
             host_admin_url,
+            allow_hosts,
+            admin_access,
         };
 
         let server = start_server(options, shutdown.clone()).await?;
