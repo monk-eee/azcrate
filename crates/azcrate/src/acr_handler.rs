@@ -19,21 +19,16 @@ use azcrate_oci::oci::{
     OciErrorEnvelope, parse_config_platform, parse_manifest_summary, sha256_digest,
 };
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 const ACCEPT_MANIFESTS: &str = "application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json";
 
+/// One page of `/v2/_catalog` or `/v2/{name}/tags/list`.
 #[derive(Deserialize)]
-struct OciCatalog {
-    #[serde(default)]
-    repositories: Option<Vec<String>>,
-}
-
-#[derive(Deserialize)]
-struct OciTagsList {
-    #[serde(default)]
-    tags: Option<Vec<String>>,
+struct NamePage {
+    #[serde(default, rename = "repositories", alias = "tags")]
+    names: Option<Vec<String>>,
 }
 
 /// Dispatches an `/acr/v1/...` request.
@@ -94,43 +89,10 @@ async fn handle_catalog(
         }
     };
 
-    let mut repos = Vec::new();
-    let mut next_path = Some("/v2/_catalog".to_owned());
-    let mut pages = 0usize;
-    while let Some(page_path) = next_path.take() {
-        pages += 1;
-        if pages > 100 {
-            break;
-        }
-        let Ok((status, headers, body)) = state
-            .upstream
-            .get_bounded(Method::GET, &page_path, None)
-            .await
-        else {
-            return acr_error(
-                StatusCode::BAD_GATEWAY,
-                "UNAVAILABLE",
-                "upstream OCI registry backend is unavailable",
-            );
-        };
-        if status != StatusCode::OK {
-            return acr_error(status, "UNAVAILABLE", "backend catalog query failed");
-        }
-        let parsed: OciCatalog = match serde_json::from_slice(&body) {
-            Ok(p) => p,
-            Err(_) => {
-                return acr_error(
-                    StatusCode::BAD_GATEWAY,
-                    "UNAVAILABLE",
-                    "backend returned invalid catalog JSON",
-                );
-            }
-        };
-        if let Some(mut page_repos) = parsed.repositories {
-            repos.append(&mut page_repos);
-        }
-        next_path = extract_next_link_path(&headers);
-    }
+    let repos = match fetch_all_names(state, "/v2/_catalog".to_owned()).await {
+        Ok(repos) => repos,
+        Err(resp) => return resp,
+    };
 
     let (page, next) = paginate_by_key(repos, query.last.as_deref(), limit, String::as_str);
 
@@ -171,8 +133,11 @@ async fn handle_tags_list(
 
     let mut entries = Vec::with_capacity(page_names.len());
     for tag in page_names {
-        if let Some(digest) = resolve_tag_digest(state, repository, &tag).await {
-            entries.push(AcrTagAttributes { name: tag, digest });
+        match resolve_tag_digest(state, repository, &tag).await {
+            Ok(Some(digest)) => entries.push(AcrTagAttributes { name: tag, digest }),
+            // Deleted since the list was read.
+            Ok(None) => {}
+            Err(resp) => return resp,
         }
     }
 
@@ -200,7 +165,7 @@ async fn handle_tag_properties(
     tag: &str,
 ) -> Response<Body> {
     match resolve_tag_digest(state, repository, tag).await {
-        Some(digest) => (
+        Ok(Some(digest)) => (
             StatusCode::OK,
             Json(AcrTagPropertiesResponse {
                 registry: state.external_origin.authority(),
@@ -212,11 +177,12 @@ async fn handle_tag_properties(
             }),
         )
             .into_response(),
-        None => acr_error(
+        Ok(None) => acr_error(
             StatusCode::NOT_FOUND,
             "TAG_UNKNOWN",
             "tag not found in repository",
         ),
+        Err(resp) => resp,
     }
 }
 
@@ -242,8 +208,10 @@ async fn handle_manifests_list(
     // Map each distinct manifest digest to all tags pointing to it.
     let mut by_digest: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for tag in tags {
-        if let Some(digest) = resolve_tag_digest(state, repository, &tag).await {
-            by_digest.entry(digest).or_default().push(tag);
+        match resolve_tag_digest(state, repository, &tag).await {
+            Ok(Some(digest)) => by_digest.entry(digest).or_default().push(tag),
+            Ok(None) => {}
+            Err(resp) => return resp,
         }
     }
 
@@ -256,8 +224,10 @@ async fn handle_manifests_list(
     for digest in page_digests {
         let mut tag_list = by_digest.remove(&digest).unwrap_or_default();
         tag_list.sort();
-        if let Ok(attrs) = fetch_manifest_attributes(state, repository, &digest, tag_list).await {
-            manifests.push(attrs);
+        match fetch_manifest_attributes(state, repository, &digest, tag_list).await {
+            Ok(attrs) => manifests.push(attrs),
+            Err(resp) if resp.status() == StatusCode::NOT_FOUND => {}
+            Err(resp) => return resp,
         }
     }
 
@@ -284,15 +254,21 @@ async fn handle_manifest_properties(
     repository: &str,
     digest: &str,
 ) -> Response<Body> {
+    let tags = match fetch_repo_tags(state, repository).await {
+        Ok(tags) => tags,
+        // Some registries answer 404 here when a repository holds only untagged manifests.
+        Err(resp) if resp.status() == StatusCode::NOT_FOUND => Vec::new(),
+        Err(resp) => return resp,
+    };
     let mut matching_tags = Vec::new();
-    if let Ok(tags) = fetch_repo_tags(state, repository).await {
-        for tag in tags {
-            if resolve_tag_digest(state, repository, &tag).await.as_deref() == Some(digest) {
-                matching_tags.push(tag);
-            }
+    for tag in tags {
+        match resolve_tag_digest(state, repository, &tag).await {
+            Ok(found) if found.as_deref() == Some(digest) => matching_tags.push(tag),
+            Ok(_) => {}
+            Err(resp) => return resp,
         }
-        matching_tags.sort();
     }
+    matching_tags.sort();
 
     match fetch_manifest_attributes(state, repository, digest, matching_tags).await {
         Ok(manifest) => (
@@ -312,56 +288,97 @@ async fn fetch_repo_tags(
     state: &Arc<ProxyState>,
     repository: &str,
 ) -> Result<Vec<String>, Response<Body>> {
-    let path = format!("/v2/{repository}/tags/list");
-    let Ok((status, _, body)) = state.upstream.get_bounded(Method::GET, &path, None).await else {
-        return Err(acr_error(
-            StatusCode::BAD_GATEWAY,
-            "UNAVAILABLE",
-            "upstream OCI registry backend is unavailable",
-        ));
-    };
-    if status == StatusCode::NOT_FOUND {
-        return Err(acr_error(
-            StatusCode::NOT_FOUND,
-            "NAME_UNKNOWN",
-            "repository name not known to registry",
-        ));
-    }
-    if status != StatusCode::OK {
-        return Err(acr_error(
-            status,
-            "UNAVAILABLE",
-            "backend tags listing failed",
-        ));
-    }
-    let parsed: OciTagsList = serde_json::from_slice(&body).map_err(|_| {
-        acr_error(
-            StatusCode::BAD_GATEWAY,
-            "UNAVAILABLE",
-            "backend returned invalid tags JSON",
-        )
-    })?;
-    Ok(parsed.tags.unwrap_or_default())
+    fetch_all_names(state, format!("/v2/{repository}/tags/list")).await
 }
 
+/// Reads every page of an upstream name list. A list that can't be completed is an
+/// error, because a short one would look as if the missing names did not exist.
+async fn fetch_all_names(
+    state: &Arc<ProxyState>,
+    first_page: String,
+) -> Result<Vec<String>, Response<Body>> {
+    let mut names = Vec::new();
+    let mut seen = HashSet::new();
+    let mut next_page = Some(first_page);
+    while let Some(page) = next_page {
+        let (status, headers, body) = state
+            .upstream
+            .get_bounded(Method::GET, &page, None)
+            .await
+            .map_err(|_| upstream_unavailable())?;
+        if status == StatusCode::NOT_FOUND {
+            return Err(acr_error(
+                StatusCode::NOT_FOUND,
+                "NAME_UNKNOWN",
+                "repository name not known to registry",
+            ));
+        }
+        if status != StatusCode::OK {
+            return Err(acr_error(
+                status,
+                "UNAVAILABLE",
+                "the upstream registry could not list all names",
+            ));
+        }
+        let parsed: NamePage = serde_json::from_slice(&body).map_err(|_| {
+            acr_error(
+                StatusCode::BAD_GATEWAY,
+                "UNAVAILABLE",
+                "the upstream registry returned an invalid list",
+            )
+        })?;
+        names.append(&mut parsed.names.unwrap_or_default());
+        seen.insert(page);
+        next_page = match next_link(&headers) {
+            NextLink::None => None,
+            NextLink::Page(next) if !seen.contains(&next) => Some(next),
+            NextLink::Page(_) | NextLink::Invalid => {
+                return Err(acr_error(
+                    StatusCode::BAD_GATEWAY,
+                    "UNAVAILABLE",
+                    "the upstream registry's list can't be completed: its link to the next page \
+                     is invalid or repeats a page",
+                ));
+            }
+        };
+    }
+    Ok(names)
+}
+
+/// Looks up the digest behind a tag. `Ok(None)` means the tag does not exist.
 async fn resolve_tag_digest(
     state: &Arc<ProxyState>,
     repository: &str,
     tag: &str,
-) -> Option<String> {
+) -> Result<Option<String>, Response<Body>> {
     let path = format!("/v2/{repository}/manifests/{tag}");
     let (status, headers, _) = state
         .upstream
         .get_bounded(Method::HEAD, &path, Some(ACCEPT_MANIFESTS))
         .await
-        .ok()?;
-    if status != StatusCode::OK {
-        return None;
+        .map_err(|_| upstream_unavailable())?;
+    if status == StatusCode::NOT_FOUND {
+        return Ok(None);
     }
-    headers
+    let digest = headers
         .get("docker-content-digest")
-        .and_then(|v| v.to_str().ok())
-        .map(ToOwned::to_owned)
+        .and_then(|v| v.to_str().ok());
+    match digest {
+        Some(digest) if status == StatusCode::OK => Ok(Some(digest.to_owned())),
+        _ => Err(acr_error(
+            StatusCode::BAD_GATEWAY,
+            "UNAVAILABLE",
+            &format!("the upstream registry did not return a digest for tag '{tag}'"),
+        )),
+    }
+}
+
+fn upstream_unavailable() -> Response<Body> {
+    acr_error(
+        StatusCode::BAD_GATEWAY,
+        "UNAVAILABLE",
+        "upstream OCI registry backend is unavailable",
+    )
 }
 
 async fn fetch_manifest_attributes(
@@ -371,17 +388,11 @@ async fn fetch_manifest_attributes(
     tags: Vec<String>,
 ) -> Result<AcrManifestAttributes, Response<Body>> {
     let path = format!("/v2/{repository}/manifests/{digest}");
-    let Ok((status, headers, body)) = state
+    let (status, headers, body) = state
         .upstream
         .get_bounded(Method::GET, &path, Some(ACCEPT_MANIFESTS))
         .await
-    else {
-        return Err(acr_error(
-            StatusCode::BAD_GATEWAY,
-            "UNAVAILABLE",
-            "upstream OCI registry backend is unavailable",
-        ));
-    };
+        .map_err(|_| upstream_unavailable())?;
     if status == StatusCode::NOT_FOUND {
         return Err(acr_error(
             StatusCode::NOT_FOUND,
@@ -450,25 +461,40 @@ async fn fetch_manifest_attributes(
     })
 }
 
-fn extract_next_link_path(headers: &http::HeaderMap) -> Option<String> {
-    let raw = headers.get(header::LINK)?.to_str().ok()?;
-    for entry in raw.split(',') {
-        let entry = entry.trim();
-        if !entry.contains("rel=\"next\"") {
-            continue;
-        }
-        let rest = entry.strip_prefix('<')?;
-        let (url, _) = rest.split_once('>')?;
-        if url.starts_with('/') {
-            return Some(url.to_owned());
-        }
-        if let Ok(uri) = url.parse::<http::Uri>()
-            && let Some(pq) = uri.path_and_query()
-        {
-            return Some(pq.as_str().to_owned());
+#[derive(Debug, Eq, PartialEq)]
+enum NextLink {
+    None,
+    /// Path and query on the configured upstream; the link's own host is ignored.
+    Page(String),
+    Invalid,
+}
+
+fn next_link(headers: &http::HeaderMap) -> NextLink {
+    for value in headers.get_all(header::LINK) {
+        let Ok(value) = value.to_str() else {
+            return NextLink::Invalid;
+        };
+        for entry in value.split(',') {
+            let (target, params) = entry.split_once('>').unwrap_or((entry, ""));
+            let is_next = params.split(';').any(|param| {
+                param.split_once('=').is_some_and(|(name, rel)| {
+                    name.trim().eq_ignore_ascii_case("rel")
+                        && rel.trim().trim_matches('"').eq_ignore_ascii_case("next")
+                })
+            });
+            if !is_next {
+                continue;
+            }
+            let page = target
+                .trim()
+                .strip_prefix('<')
+                .and_then(|url| url.parse::<http::Uri>().ok())
+                .and_then(|uri| uri.path_and_query().map(ToString::to_string))
+                .filter(|page| page.starts_with("/v2/"));
+            return page.map_or(NextLink::Invalid, NextLink::Page);
         }
     }
-    None
+    NextLink::None
 }
 
 fn parse_query(raw: &str) -> (ListQuery, Option<String>) {
@@ -502,4 +528,40 @@ fn acr_error(status: StatusCode, code: &str, message: &str) -> Response<Body> {
         HeaderValue::from_static("registry/2.0"),
     );
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_link_is_found_in_every_common_form() {
+        let page = |p: &str| NextLink::Page(p.to_owned());
+        for (value, expected) in [
+            (
+                "</v2/_catalog?last=b>; rel=\"next\"",
+                page("/v2/_catalog?last=b"),
+            ),
+            (
+                "</v2/_catalog?last=b>; rel=next",
+                page("/v2/_catalog?last=b"),
+            ),
+            (
+                "<https://registry.example.com/v2/a/tags/list?last=b&n=1>;rel=\"next\"",
+                page("/v2/a/tags/list?last=b&n=1"),
+            ),
+            (
+                "</v2/_catalog>; rel=\"first\", </v2/_catalog?last=b>; rel=\"next\"",
+                page("/v2/_catalog?last=b"),
+            ),
+            ("</v2/_catalog>; rel=\"first\"", NextLink::None),
+            ("</admin>; rel=\"next\"", NextLink::Invalid),
+            ("<>; rel=\"next\"", NextLink::Invalid),
+        ] {
+            let mut headers = http::HeaderMap::new();
+            headers.insert(header::LINK, HeaderValue::from_static(value));
+            assert_eq!(next_link(&headers), expected, "{value}");
+        }
+        assert_eq!(next_link(&http::HeaderMap::new()), NextLink::None);
+    }
 }
