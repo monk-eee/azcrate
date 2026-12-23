@@ -20,7 +20,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # Intel Macs start sooner. The job keeps its macos-latest name because main requires it.
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-15-intel' || matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -228,6 +229,139 @@ jobs:
           }
           EOF
           cat "${RECEIPTS}/docker-image-receipt.json"
+      - name: Verify Podman, containerd, crane, Helm, ORAS, Compose, mirror and explorer clients
+        shell: bash
+        env:
+          REGISTRY_IMAGE: docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
+          AZUNIVERSE_SHA256: 117b6cf2ab6e4dfbf7802368350f8e6777b5a0adf36c390780603ca804d4e8e1
+        run: |
+          set -euo pipefail
+          W="$(mktemp -d)"
+          RECEIPTS="${GITHUB_WORKSPACE}/ci-receipts"
+          BIN="${GITHUB_WORKSPACE}/target/release/azcrate"
+          PIDS=()
+          cleanup() {
+            for pid in "${PIDS[@]}"; do kill "${pid}" 2>/dev/null || true; done
+            docker rm -f ci-mirror >/dev/null 2>&1 || true
+            docker compose -p azcrate-ci down -v >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          wait_for() { curl -fsS --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null "$1"; }
+          serve() {
+            local name="$1" port="$2" admin="$3"; shift 3
+            "${BIN}" serve --port "${port}" --admin-port "${admin}" "$@" >"${RECEIPTS}/${name}.log" 2>&1 &
+            PIDS+=("$!")
+            wait_for "http://127.0.0.1:${admin}/readyz"
+          }
+          expect() {
+            local want="$1" got; shift
+            got="$(curl -sS -o "${W}/reply" -w '%{http_code}' "$@")"
+            echo "${got} $*"
+            test "${got}" = "${want}" || { cat "${W}/reply"; exit 1; }
+          }
+
+          CGO_ENABLED=0 GOBIN="${W}/bin" go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+          CRANE="${W}/bin/crane"
+          AZ="azuniverse-0.3.2-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL "https://github.com/monk-eee/azuniverse/releases/download/v0.3.2/${AZ}" -o "${W}/${AZ}"
+          echo "${AZUNIVERSE_SHA256}  ${W}/${AZ}" | sha256sum -c -
+          mkdir "${W}/az" && tar -xzf "${W}/${AZ}" -C "${W}/az"
+          "$(find "${W}/az" -type f -name azuniverse)" serve --in-memory --no-identity >"${RECEIPTS}/azuniverse.log" 2>&1 &
+          PIDS+=("$!")
+          wait_for http://127.0.0.1:10010/healthz
+
+          AZCRATE_ALLOW_HOST=registry.example.com serve clients-https 10060 10061 \
+            --registry http://127.0.0.1:5000 --location "${W}/data" --tls-host example.azurecr.io
+          AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010 serve clients-http 10062 10063 \
+            --registry http://127.0.0.1:5000 --in-memory --allow-insecure-http
+          CA="${W}/data/azcrate-ca.pem"
+          TLS=127.0.0.1:10060
+          HTTP=127.0.0.1:10062
+          REPO="clients-${GITHUB_RUN_ID}"
+
+          echo '--- Host and Origin over HTTPS and HTTP/2'
+          CATALOG="https://${TLS}/v2/_catalog"
+          expect 200 --cacert "${CA}" "${CATALOG}"
+          expect 200 --cacert "${CA}" --http1.1 "${CATALOG}"
+          expect 200 --cacert "${CA}" -H 'Host: registry.example.com' "${CATALOG}"
+          expect 200 --cacert "${CA}" --resolve example.azurecr.io:10060:127.0.0.1 https://example.azurecr.io:10060/v2/_catalog
+          expect 403 --cacert "${CA}" -H 'Host: other.example.com' "${CATALOG}"
+          expect 403 --cacert "${CA}" -H 'Origin: https://other.example.com' "${CATALOG}"
+          expect 200 --cacert "${CA}" -H "Origin: https://${TLS}" "${CATALOG}"
+
+          echo '--- Podman push, pull and delete'
+          mkdir -p "${W}/certs" "${W}/img"
+          cp "${CA}" "${W}/certs/ca.crt"
+          echo "podman-${GITHUB_RUN_ID}" > "${W}/img/hello.txt"
+          printf 'FROM scratch\nCOPY hello.txt /hello.txt\n' > "${W}/img/Dockerfile"
+          IMG="${TLS}/${REPO}/podman:1"
+          podman build -q -t "${IMG}" "${W}/img"
+          podman push --cert-dir "${W}/certs" "${IMG}"
+          podman rmi -f "${IMG}" >/dev/null
+          podman pull --cert-dir "${W}/certs" "${IMG}"
+
+          echo '--- containerd pull'
+          sudo ctr images pull --plain-http "${HTTP}/${REPO}/podman:1"
+
+          echo '--- crane copy, catalogue and delete'
+          "${CRANE}" copy "${HTTP}/${REPO}/podman:1" "${HTTP}/${REPO}/crane:1"
+          "${CRANE}" catalog "${HTTP}" | grep -Fx "${REPO}/crane"
+          "${CRANE}" delete "${HTTP}/${REPO}/crane@$("${CRANE}" digest "${HTTP}/${REPO}/crane:1")"
+          if "${CRANE}" digest "${HTTP}/${REPO}/crane:1"; then echo "crane delete had no effect"; exit 1; fi
+
+          echo '--- Helm chart push and pull'
+          helm create "${W}/chart" >/dev/null
+          helm package "${W}/chart" -d "${W}" >/dev/null
+          helm push "${W}/chart-0.1.0.tgz" "oci://${TLS}/${REPO}/charts" --ca-file "${CA}"
+          helm pull "oci://${TLS}/${REPO}/charts/chart" --version 0.1.0 --ca-file "${CA}" -d "${W}/img"
+
+          echo '--- ORAS catalogue and delete'
+          (cd "${W}/img" && oras push --ca-file "${CA}" "${TLS}/${REPO}/oras:1" hello.txt)
+          oras repo ls --ca-file "${CA}" "${TLS}" | grep -Fx "${REPO}/oras"
+          oras manifest delete --ca-file "${CA}" -f "${TLS}/${REPO}/oras:1"
+          if oras resolve --ca-file "${CA}" "${TLS}/${REPO}/oras:1"; then echo "oras delete had no effect"; exit 1; fi
+
+          echo '--- Azuniverse Registry Explorer'
+          EXPLORE=http://127.0.0.1:10010/ui/api/explore/azcrate
+          curl -fsS "${EXPLORE}/v2/_catalog" | grep -F "${REPO}/podman"
+          curl -fsS "${EXPLORE}/v2/${REPO}/podman/tags/list" | grep -F '"1"'
+          DIGEST="$("${CRANE}" digest "${HTTP}/${REPO}/podman:1")"
+
+          echo '--- Pull-through mirror as the upstream'
+          docker run -d --name ci-mirror --network host -e REGISTRY_HTTP_ADDR=127.0.0.1:5002 \
+            -e REGISTRY_PROXY_REMOTEURL=http://127.0.0.1:5000 "${REGISTRY_IMAGE}" >/dev/null
+          wait_for http://127.0.0.1:5002/v2/
+          serve clients-mirror 10064 10065 --registry http://127.0.0.1:5002 --in-memory --allow-insecure-http
+          docker pull -q "127.0.0.1:10064/${REPO}/podman@${DIGEST}"
+
+          expect 202 -X DELETE -H 'x-azuniverse-ui: 1' "${EXPLORE}/v2/${REPO}/podman/manifests/${DIGEST}"
+
+          echo '--- Compose service name'
+          cat > "${W}/compose.yaml" <<EOF
+          services:
+            distribution:
+              image: ${REGISTRY_IMAGE}
+            azcrate:
+              image: ubuntu:24.04
+              volumes: ["${BIN}:/azcrate:ro", "/etc/ssl/certs:/etc/ssl/certs:ro"]
+              command: /azcrate serve --registry http://distribution:5000 --bind 0.0.0.0 --in-memory --allow-insecure-http --external-origin http://azcrate:10060
+              depends_on: [distribution]
+              networks: {default: {aliases: [images]}}
+              healthcheck:
+                test: ["CMD", "/azcrate", "status", "--ready"]
+                interval: 1s
+                retries: 30
+            client:
+              image: ubuntu:24.04
+              volumes: ["${CRANE}:/crane:ro", "${W}/img:/img:ro"]
+              command: sh -ec "tar -C /img -cf /tmp/l.tar hello.txt && /crane append --insecure -f /tmp/l.tar -t azcrate:10060/demo/app:1 && /crane catalog --insecure images:10060 | grep -Fx demo/app"
+              depends_on:
+                azcrate: {condition: service_healthy}
+          EOF
+          docker compose -p azcrate-ci -f "${W}/compose.yaml" up --abort-on-container-exit --exit-code-from client
+
+          { podman --version; skopeo --version; ctr --version; helm version --short; oras version | head -1; "${CRANE}" version; docker --version; docker compose version; } \
+            | tee "${RECEIPTS}/client-versions.txt"
       - name: Upload redacted integration receipts (even on failure)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

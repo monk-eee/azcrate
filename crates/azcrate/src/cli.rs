@@ -5,6 +5,7 @@ use crate::conformance;
 use crate::host_reg;
 use crate::launcher_exec::{start_owned, stop_owned};
 use crate::oci_client::OciClient;
+use crate::request_guard::ALLOW_HOST_ENV;
 use crate::seed_runner::apply_seed_file;
 use crate::upstream::DEFAULT_HEADER_TIMEOUT;
 use crate::{DEFAULT_ADMIN_PORT, DEFAULT_PORT, ServerOptions, start_server};
@@ -110,9 +111,15 @@ struct ServeCmd {
     /// Explicitly allow private HTTP on the data listener instead of defaulting to trusted HTTPS.
     #[arg(long)]
     allow_insecure_http: bool,
-    /// Additional DNS SAN hostname(s) included in generated local CA certificates (repeatable).
+    /// Extra host name for the generated certificate (repeatable). Azcrate also answers to it and
+    /// trusts web pages on it. A wildcard trusts every name directly under it, so never use a
+    /// broad one such as `*.com`.
     #[arg(long = "tls-host", value_name = "HOST")]
     tls_hosts: Vec<String>,
+    /// Extra host name or IP address to trust in `Host` and `Origin` (repeatable; also
+    /// `AZCRATE_ALLOW_HOST`, comma-separated). Local and private names need no setting.
+    #[arg(long = "allow-host", value_name = "HOST")]
+    allow_hosts: Vec<String>,
     /// PEM server certificate chain path (must be paired with `--tls-key`).
     #[arg(long, value_name = "PATH")]
     tls_cert: Option<PathBuf>,
@@ -348,6 +355,9 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
         .into_app_err("invalid TLS configuration")?
     };
 
+    let mut allow_hosts = cmd.allow_hosts.clone();
+    allow_hosts.extend(allow_hosts_from_env()?);
+
     let host_admin_url = std::env::var(host_reg::ADMIN_URL_ENV).ok();
 
     let boot = BootOptions::new("azcrate");
@@ -376,6 +386,7 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
             external_origin,
             tls,
             tls_hosts: cmd.tls_hosts,
+            allow_hosts,
             seed_file: runtime.seed,
             access,
             faults,
@@ -392,6 +403,19 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
         Ok::<(), AppError>(())
     })
     .into_app_err("Azcrate runtime exited with error")?
+}
+
+fn allow_hosts_from_env() -> Result<Vec<String>, AppError> {
+    match std::env::var(ALLOW_HOST_ENV) {
+        Ok(value) => Ok(value
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(ToOwned::to_owned)
+            .collect()),
+        Err(std::env::VarError::NotPresent) => Ok(Vec::new()),
+        Err(err) => Err(err).into_app_err("AZCRATE_ALLOW_HOST is not valid text"),
+    }
 }
 
 /// Validates `--jwks-url`: requires `https://` unless pointing at loopback (`localhost`, `127.0.0.1`, `[::1]`).

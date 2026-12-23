@@ -52,6 +52,8 @@ struct RegistryData {
     next_upload: u64,
     /// Records every `Authorization` / `Cookie` header received by backend (must stay empty!).
     leaked_credentials: Vec<String>,
+    /// `METHOD path` of every request except the readiness probe (`GET /v2/`).
+    requests: Vec<String>,
 }
 
 struct BackendState {
@@ -104,6 +106,15 @@ impl MockOciBackend {
             .unwrap_or_default()
     }
 
+    /// Returns and clears the requests that reached this backend, without readiness probes.
+    pub fn take_requests(&self) -> Vec<String> {
+        self.state
+            .data
+            .lock()
+            .map(|mut g| std::mem::take(&mut g.requests))
+            .unwrap_or_default()
+    }
+
     pub async fn stop(self) {
         self.shutdown.trigger();
         let _ = self.task.await;
@@ -122,6 +133,9 @@ async fn handle_backend(
 
     // Record if client credentials ever reached the backend (security regression check).
     if let Ok(mut data) = state.data.lock() {
+        if path != "/v2/" {
+            data.requests.push(format!("{method} {path}"));
+        }
         for name in [header::AUTHORIZATION, header::COOKIE] {
             if let Some(val) = headers.get(&name)
                 && let Ok(s) = val.to_str()

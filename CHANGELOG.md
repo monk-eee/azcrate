@@ -4,6 +4,18 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- **The registry listener refuses requests from other websites.** It checks the `Host` and `Origin` headers before authentication and before anything is sent to the upstream registry. Everyone who runs Azcrate 0.1.2 or earlier should upgrade.
+
+### Upgrade notes
+
+- These work without any setting: `localhost`, any IP address, names without a dot (container and Compose service names), names ending in `.localhost`, `.internal`, `.local`, `.invalid` or `.test` (including `host.docker.internal` and `host.containers.internal`), `*.azurecr.io`, and the names in `--external-origin` and `--tls-host`.
+- Any other host name now gets `403 DENIED`. If you reach Azcrate through one, start it with `--allow-host <name>` (repeatable) or set `AZCRATE_ALLOW_HOST` (comma-separated). This includes names that are only in your own `--tls-cert` or `--tls-pfx` certificate.
+- A web page on another address, such as a registry browser on `http://localhost:8080`, also gets `403 DENIED`. Add its host name with `--allow-host localhost`. Docker, Podman, ORAS, Helm, crane and the Azure SDKs are not affected.
+- A missing, repeated or malformed `Host` gets `400 DENIED`.
+- Library users: `ServerOptions` has a new `allow_hosts` field.
+
 ## [0.1.2] - 2026-12-18
 
 - **Live `--jwks-url` auto-refresh**: `--auth jwks` now accepts `--jwks-url <URL>` (backed by `azuniverse_identity::RemoteJwksValidator`) to auto-refresh across Azguard key rotations without restarting Azcrate.

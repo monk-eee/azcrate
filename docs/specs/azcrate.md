@@ -28,6 +28,14 @@ Azcrate uses the next unassigned 10-port block in the Azuniverse port registry (
 
 All tests bind ephemeral port `0`. Data and admin listeners are always distinct.
 
+### 3.1 Host and Origin on the data listener
+
+Every request is checked before authentication, fault injection and forwarding, with authentication on or off:
+
+- **Host** (or HTTP/2 `:authority`; when both are present they must name the same host): exactly one, well-formed, on any port. Accepted: `localhost`, `*.localhost`, IP addresses, single-label names, `*.internal`, `*.local`, `*.invalid`, `*.test`, `*.azurecr.io`, the hosts of `--external-origin` and `--tls-host` (a `*.` certificate name covers one label), and `--allow-host` / `AZCRATE_ALLOW_HOST`. Others get `403`; missing, repeated or malformed values get `400`.
+- **Origin**: usually absent. When present it must be the request's own scheme, host and port, the configured external origin, or a host named by `--allow-host`, `--tls-host` or `--external-origin`. IP addresses and `localhost` in the last two do not count here, because unrelated web pages can share them; `--allow-host` accepts them explicitly. Everything else, including `null`, gets `403`.
+- Refusals use the OCI error envelope with code `DENIED`, name the setting, carry no CORS headers and are never forwarded. This includes `OPTIONS`.
+
 ## 4. Protocol contracts
 
 ### 4.1 OCI Distribution v2 (`/v2/...`)

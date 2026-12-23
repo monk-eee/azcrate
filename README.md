@@ -69,6 +69,21 @@ curl --noproxy 127.0.0.1 --fail http://127.0.0.1:10061/readyz
 curl --noproxy 127.0.0.1 --fail --cacert ./data/azcrate-ca.pem https://127.0.0.1:10060/acr/v1/_catalog
 ```
 
+### Host names and web pages
+
+The registry listener only answers names that belong to your machine or a private network, so other websites open in your browser cannot use it. These work without any setting:
+
+- `localhost`, `*.localhost` and any IP address, on any port
+- names without a dot, such as container and Compose service names
+- names ending in `.internal`, `.local`, `.invalid` or `.test`, including `host.docker.internal` and `host.containers.internal`
+- `*.azurecr.io`, and the names in `--external-origin` and `--tls-host`
+
+For any other name, start Azcrate with `--allow-host registry.example.com`. Repeat the flag for more names, or set `AZCRATE_ALLOW_HOST=one.example.com,two.example.com`. Give the name only, without a scheme, port or path.
+
+`--tls-host` does more than name the certificate: Azcrate also answers to those names and trusts web pages on them. A wildcard such as `*.registry.example.com` covers every name directly under it, so only use one for a domain you control, never a broad one such as `*.com`.
+
+Requests with an `Origin` header come from web pages. Azcrate accepts them from its own address and from names you configured. To use a registry browser on `http://localhost:8080`, add `--allow-host localhost`; every web page on `localhost` can then use the registry. Registry clients and the Azure SDKs do not send `Origin`.
+
 ## Interoperability with Azuniverse
 
 Azcrate is part of the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.0`) and composes with the rest of the family over standard Azure/OCI protocols:

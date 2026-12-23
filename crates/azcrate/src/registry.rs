@@ -8,6 +8,7 @@
 use crate::access::AccessPolicy;
 use crate::acr_handler::handle_acr_request;
 use crate::metrics::RegistryMetrics;
+use crate::request_guard::RequestGuard;
 use crate::upstream::{UpstreamClient, UpstreamError};
 use axum::Json;
 use axum::body::Body;
@@ -36,6 +37,7 @@ pub const DEFAULT_MAX_CONCURRENT_REQUESTS: usize = 256;
 pub struct ProxyState {
     pub upstream: UpstreamClient,
     pub external_origin: Origin,
+    pub guard: RequestGuard,
     pub access: AccessPolicy,
     pub faults: Option<Arc<Faults>>,
     pub clock: Arc<dyn Clock>,
@@ -49,6 +51,26 @@ pub async fn dispatch(State(state): State<Arc<ProxyState>>, req: Request<Body>) 
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
     let request_id = RequestId::new_v4().to_string();
+
+    // Refuse other websites before auth, faults or the upstream see the request.
+    if let Err(refusal) = state.guard.check(&req) {
+        let resp = error_response(
+            refusal.status(),
+            "DENIED",
+            &refusal.to_string(),
+            None,
+            &request_id,
+        );
+        record_done(
+            &state,
+            method.as_str(),
+            &path,
+            resp.status(),
+            started,
+            &request_id,
+        );
+        return resp;
+    }
 
     let Ok(_permit) = state.concurrency.clone().try_acquire_owned() else {
         let resp = error_response(
