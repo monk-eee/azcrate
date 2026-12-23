@@ -4,9 +4,17 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-24
+
+Upgrade if you use `--log-file`. If Azcrate then stops with an error, the path was wrong before too: correct it, or remove the option.
+
 ### Fixed
 
 - **Azcrate no longer starts without the log you asked for.** If the file given with `--log-file` can't be opened, it stops and names the file and the reason. Before, it ran without any log and didn't tell you.
+
+### Changed
+
+- Updated to Azuniverse `0.3.7`.
 
 ## [0.1.4] - 2026-12-24
 
