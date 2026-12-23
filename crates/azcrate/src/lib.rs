@@ -10,6 +10,7 @@ pub mod launcher_exec;
 pub mod metrics;
 pub mod oci_client;
 pub mod registry;
+pub mod request_guard;
 pub mod seed_runner;
 pub mod tls;
 pub mod upstream;
@@ -19,6 +20,7 @@ use crate::host_reg::HostRegistration;
 use crate::metrics::RegistryMetrics;
 use crate::oci_client::OciClient;
 use crate::registry::{DEFAULT_MAX_CONCURRENT_REQUESTS, ProxyState, dispatch};
+use crate::request_guard::RequestGuard;
 use crate::seed_runner::apply_seed_file;
 use crate::tls::{TlsListener, prepare_tls};
 use crate::upstream::{DEFAULT_HEADER_TIMEOUT, UpstreamClient};
@@ -69,6 +71,8 @@ pub struct ServerOptions {
     pub tls: Option<TlsSettings>,
     /// Extra SAN hostnames added when generating a local CA leaf certificate.
     pub tls_hosts: Vec<String>,
+    /// Extra host names or IP addresses trusted in `Host` and `Origin` on the data listener.
+    pub allow_hosts: Vec<String>,
     /// Optional TOML seed file applied before marking `/readyz` ready.
     pub seed_file: Option<PathBuf>,
     /// Optional access policy (`AccessPolicy::Anonymous` by default).
@@ -101,6 +105,7 @@ impl ServerOptions {
             external_origin: None,
             tls: None,
             tls_hosts: Vec::new(),
+            allow_hosts: Vec::new(),
             seed_file: None,
             access: AccessPolicy::Anonymous,
             faults: None,
@@ -215,6 +220,12 @@ pub async fn start_server(
                 .into_app_err("failed to derive external origin")?
         }
     };
+    let guard = RequestGuard::new(
+        scheme,
+        external_origin.clone(),
+        &options.tls_hosts,
+        &options.allow_hosts,
+    )?;
 
     let metrics = Arc::new(RegistryMetrics::new());
     let backend_healthy = Arc::new(AtomicBool::new(false));
@@ -304,6 +315,7 @@ pub async fn start_server(
     let proxy_state = Arc::new(ProxyState {
         upstream: upstream.clone(),
         external_origin: external_origin.clone(),
+        guard,
         access: options.access,
         faults: options.faults,
         clock: Arc::clone(&options.clock),
