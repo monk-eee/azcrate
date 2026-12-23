@@ -6,7 +6,7 @@ All notable changes to Azcrate are documented in this file.
 
 ### Fixed
 
-- **HTTPS works with a moved test clock.** The certificate got the date of `--test-clock`. With a date far in the future, clients refused it, and Azcrate didn't start again with the real time. If that happened to you, delete `local-ca.pem` in the `--location` folder, start Azcrate and trust the new certificate.
+- **HTTPS works with a moved test clock.** The certificate got the date of `--test-clock`. With a date far in the future, clients refused it, and Azcrate didn't start again with the real time. **If Azcrate doesn't start after this update because its certificate has the wrong date,** delete `local-ca.pem` in the data folder, start Azcrate and trust the new certificate. This can also happen if you always used the same `--test-clock` date and had no trouble until now. The error names the file.
 
 ## [0.1.5] - 2026-12-24
 

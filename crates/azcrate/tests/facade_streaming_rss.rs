@@ -7,10 +7,11 @@ mod common;
 use azcrate::oci_client::OciClient;
 use azcrate::upstream::{DEFAULT_HEADER_TIMEOUT, UpstreamClient};
 use azcrate::{ServerOptions, start_server};
+use azcrate_oci::oci::Origin;
 use azuniverse_clock::TestClock;
 use azuniverse_runtime::Shutdown;
 use azuniverse_runtime::boot::{BootOptions, block_on_with};
-use azuniverse_tls::Settings as TlsSettings;
+use azuniverse_tls::{LocalCa, Settings as TlsSettings};
 use http::{HeaderMap, Method, StatusCode};
 use http_body_util::BodyExt as _;
 use ohno::AppError;
@@ -180,6 +181,30 @@ fn a_test_clock_does_not_date_the_certificate() -> Result<(), AppError> {
             server.stop().await;
         }
         backend.stop().await;
+        Ok::<(), AppError>(())
+    })?
+}
+
+/// Azcrate 0.1.5 and earlier dated the authority with the test clock.
+#[test]
+fn an_authority_with_the_wrong_date_names_the_file_to_delete() -> Result<(), AppError> {
+    block_on_with(&BootOptions::new("https-wrong-date"), |_| async {
+        let dir = TempDir::new()?;
+        let location = std::fs::canonicalize(dir.path())?;
+        let in_2040 = SystemTime::UNIX_EPOCH + Duration::from_secs(2_208_988_800);
+        LocalCa::load_or_create(&location, in_2040)?;
+        let mut options = ServerOptions::ephemeral_http(Origin::parse("http://127.0.0.1:9")?);
+        options.location = Some(location.clone());
+        options.tls = Some(TlsSettings::Generate);
+
+        let Err(error) = start_server(options, Shutdown::new()).await else {
+            return Err(AppError::new("started with a certificate from 2040"));
+        };
+        let text = error.to_string();
+        let file = location.join("local-ca.pem").display().to_string();
+        assert!(text.contains(&file), "{text}");
+        assert!(text.contains("delete"), "{text}");
+        assert!(text.contains("trust the new certificate"), "{text}");
         Ok::<(), AppError>(())
     })?
 }

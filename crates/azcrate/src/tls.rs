@@ -1,6 +1,6 @@
 //! TLS identity loading over `azuniverse-tls`.
 
-use azuniverse_tls::{PreparedTls, Settings};
+use azuniverse_tls::{CA_BUNDLE_NAME, PreparedTls, Settings, TlsError};
 use ohno::{AppError, IntoAppError as _};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -62,6 +62,15 @@ pub fn prepare_tls(
         ca_certificate_pem,
     } = settings
         .build(&dir_path, &sans, now)
+        .map_err(|error| match error {
+            // Azcrate 0.1.5 and earlier dated the authority with the test clock.
+            TlsError::InvalidTime => AppError::new(format!(
+                "the local certificate authority in {} has the wrong date or has expired. To \
+                 fix this, delete that file, start azcrate again and trust the new certificate",
+                dir_path.join(CA_BUNDLE_NAME).display()
+            )),
+            error => AppError::new(error),
+        })
         .into_app_err("failed to prepare TLS identity via azuniverse-tls")?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
 
