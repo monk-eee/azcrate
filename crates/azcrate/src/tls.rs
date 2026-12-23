@@ -21,6 +21,8 @@ pub struct TlsBundle {
     pub acceptor: TlsAcceptor,
     pub ca_certificate_pem: Option<String>,
     pub ca_pem_path: Option<PathBuf>,
+    /// Names the certificate covers: `--tls-host` values and those in a supplied certificate.
+    pub names: Vec<String>,
     pub(crate) _temp_dir: Option<TempDir>,
 }
 
@@ -47,6 +49,11 @@ pub fn prepare_tls(
             (canonical, Some(tmp))
         }
     };
+
+    let mut names = settings
+        .certificate_names()
+        .into_app_err("failed to read the names in the TLS certificate")?;
+    names.extend_from_slice(extra_hosts);
 
     let bind_str = bind_ip.to_string();
     let mut sans: Vec<&str> = Vec::with_capacity(extra_hosts.len() + 3);
@@ -77,6 +84,7 @@ pub fn prepare_tls(
         acceptor: TlsAcceptor::from(Arc::new(config)),
         ca_certificate_pem,
         ca_pem_path,
+        names,
         _temp_dir: temp_dir,
     })
 }

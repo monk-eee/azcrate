@@ -59,9 +59,9 @@ pub async fn dispatch(State(state): State<Arc<ProxyState>>, req: Request<Body>) 
     let request_id = RequestId::new_v4().to_string();
 
     // Refuse other websites before auth, faults or the upstream see the request.
-    if let Err(refusal) = state.guard.check(&req) {
+    if let Err(refusal) = state.guard.check(req.uri(), req.headers()) {
         let resp = error_response(
-            refusal.status(),
+            StatusCode::FORBIDDEN,
             "DENIED",
             &refusal.to_string(),
             None,

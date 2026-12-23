@@ -6,7 +6,7 @@ use crate::host_reg;
 use crate::launcher_exec::{start_owned, stop_owned};
 use crate::oci_client::OciClient;
 use crate::registry::ALLOW_UPSTREAM_DELETES_ENV;
-use crate::request_guard::ALLOW_HOST_ENV;
+use crate::request_guard::{ALLOW_HOST_ENV, ALLOW_ORIGIN_ENV};
 use crate::seed_runner::apply_seed_file;
 use crate::upstream::DEFAULT_HEADER_TIMEOUT;
 use crate::{DEFAULT_ADMIN_PORT, DEFAULT_PORT, ServerOptions, start_server};
@@ -21,8 +21,8 @@ use azuniverse_identity::{
 };
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
 use azuniverse_runtime::{
-    ConformanceCommand, RuntimeArgs, RuntimeDefaults, Shutdown, admin_get, init_logging,
-    shutdown_on_signal, validate_bind_safety,
+    AdminAccessArgs, AllowedHost, ConformanceCommand, RuntimeArgs, RuntimeDefaults, Shutdown,
+    WebOrigin, admin_get, init_logging, shutdown_on_signal, validate_bind_safety,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ohno::{AppError, IntoAppError as _};
@@ -30,6 +30,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// Environment variable holding extra admin host names, separated by commas.
+const ALLOW_ADMIN_HOST_ENV: &str = "AZCRATE_ALLOW_ADMIN_HOST";
 
 #[derive(Parser, Debug)]
 #[command(
@@ -112,15 +115,21 @@ struct ServeCmd {
     /// Explicitly allow private HTTP on the data listener instead of defaulting to trusted HTTPS.
     #[arg(long)]
     allow_insecure_http: bool,
-    /// Extra host name for the generated certificate (repeatable). Azcrate also answers to it and
-    /// trusts web pages on it. A wildcard trusts every name directly under it, so never use a
-    /// broad one such as `*.com`.
+    /// Extra host name for the generated certificate (repeatable). The registry also answers to it.
+    /// A wildcard covers one label, so `*.com` would trust every name directly under `.com`. Use
+    /// names you control.
     #[arg(long = "tls-host", value_name = "HOST")]
     tls_hosts: Vec<String>,
-    /// Extra host name or IP address to trust in `Host` and `Origin` (repeatable; also
-    /// `AZCRATE_ALLOW_HOST`, comma-separated). Local and private names need no setting.
-    #[arg(long = "allow-host", value_name = "HOST")]
-    allow_hosts: Vec<String>,
+    /// Extra host name the registry listener answers to, without a port (repeatable; also
+    /// `AZCRATE_ALLOW_HOST`, comma-separated). Local, private and certificate names need no setting.
+    #[arg(long = "allow-host", value_name = "NAME")]
+    allow_hosts: Vec<AllowedHost>,
+    /// Accept registry requests from a web page at this exact origin, such as
+    /// `http://localhost:8080` (repeatable; also `AZCRATE_ALLOW_ORIGIN`, comma-separated).
+    #[arg(long = "allow-origin", value_name = "ORIGIN")]
+    allow_origins: Vec<WebOrigin>,
+    #[command(flatten)]
+    admin_access: AdminAccessArgs,
     /// Pass deletes on to the upstream registry (also `AZCRATE_ALLOW_UPSTREAM_DELETES=true`).
     /// Deletes can't be undone, so only use this for a registry that is yours to change.
     #[arg(long)]
@@ -367,7 +376,15 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
     };
 
     let mut allow_hosts = cmd.allow_hosts.clone();
-    allow_hosts.extend(allow_hosts_from_env()?);
+    allow_hosts.extend(env_list(ALLOW_HOST_ENV)?);
+    let mut allow_origins = cmd.allow_origins.clone();
+    allow_origins.extend(env_list(ALLOW_ORIGIN_ENV)?);
+    let admin_access = cmd
+        .admin_access
+        .clone()
+        .resolve(None)
+        .into_app_err("invalid --allow-admin-host")?
+        .allow_hosts(env_list::<AllowedHost>(ALLOW_ADMIN_HOST_ENV)?);
     let allow_upstream_deletes = cmd.allow_upstream_deletes || upstream_deletes_from_env()?;
 
     let host_admin_url = std::env::var(host_reg::ADMIN_URL_ENV).ok();
@@ -399,6 +416,8 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
             tls,
             tls_hosts: cmd.tls_hosts,
             allow_hosts,
+            allow_origins,
+            admin_access,
             allow_upstream_deletes,
             seed_file: runtime.seed,
             access,
@@ -429,17 +448,25 @@ fn upstream_deletes_from_env() -> Result<bool, AppError> {
     }
 }
 
-fn allow_hosts_from_env() -> Result<Vec<String>, AppError> {
-    match std::env::var(ALLOW_HOST_ENV) {
-        Ok(value) => Ok(value
-            .split(',')
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(ToOwned::to_owned)
-            .collect()),
-        Err(std::env::VarError::NotPresent) => Ok(Vec::new()),
-        Err(err) => Err(err).into_app_err("AZCRATE_ALLOW_HOST is not valid text"),
-    }
+/// Reads a comma-separated list; blank entries are ignored and invalid ones are errors.
+fn env_list<T>(name: &str) -> Result<Vec<T>, AppError>
+where
+    T: std::str::FromStr<Err: std::fmt::Display>,
+{
+    let value = match std::env::var(name) {
+        Ok(value) => value,
+        Err(std::env::VarError::NotPresent) => return Ok(Vec::new()),
+        Err(err) => return Err(AppError::new(format!("{name}: {err}"))),
+    };
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(|item| {
+            item.parse()
+                .map_err(|err| AppError::new(format!("{name} value '{item}': {err}")))
+        })
+        .collect()
 }
 
 /// Validates `--jwks-url`: requires `https://` unless pointing at loopback (`localhost`, `127.0.0.1`, `[::1]`).

@@ -72,18 +72,32 @@ curl --noproxy 127.0.0.1 --fail --cacert ./data/azcrate-ca.pem https://127.0.0.1
 
 ### Host names and web pages
 
-The registry listener only answers names that belong to your machine or a private network, so other websites open in your browser cannot use it. These work without any setting:
+Both listeners refuse requests that other websites send. The check runs before authentication.
 
-- `localhost`, `*.localhost` and any IP address, on any port
-- names without a dot, such as container and Compose service names
-- names ending in `.internal`, `.local`, `.invalid` or `.test`, including `host.docker.internal` and `host.containers.internal`
-- `*.azurecr.io`, and the names in `--external-origin` and `--tls-host`
+| How you reach Azcrate | What to set |
+| --- | --- |
+| The registry (`10060`) by `localhost`, any IP address, a name without a dot such as the Compose service name `azcrate`, a name ending in `.localhost`, `.internal`, `.local`, `.invalid` or `.test`, or a registry name such as `example.azurecr.io` | Nothing. Any port works. |
+| The registry by a name in `--external-origin`, `--tls-host` or your own `--tls-cert` or `--tls-pfx` certificate | Nothing |
+| The registry by any other name, such as `registry.example.com`, `azcrate.my-namespace` in Kubernetes or `azcrate.my-network` in Docker | `--allow-host registry.example.com` |
+| The registry from a web page on another address, such as a registry browser on `http://localhost:8080` | `--allow-origin http://localhost:8080` |
+| The admin listener (`10061`) by `localhost`, `127.0.0.1` or `[::1]` | Nothing. Any port works. |
+| The admin listener by IP address or container name, when `--bind` is not loopback | Nothing |
+| The admin listener by any other name | `--allow-admin-host admin.example.com` |
 
-For any other name, start Azcrate with `--allow-host registry.example.com`. Repeat the flag for more names, or set `AZCRATE_ALLOW_HOST=one.example.com,two.example.com`. Give the name only, without a scheme, port or path.
+Repeat a flag for each value, or use the comma-separated `AZCRATE_ALLOW_HOST`, `AZCRATE_ALLOW_ORIGIN` and `AZCRATE_ALLOW_ADMIN_HOST`. Values are exact, and names have no scheme or port. A wildcard in `--tls-host` or in your certificate covers one label, so only use one for a domain you control. `/healthz` and `/readyz` answer any name.
 
-`--tls-host` does more than name the certificate: Azcrate also answers to those names and trusts web pages on them. A wildcard such as `*.registry.example.com` covers every name directly under it, so only use one for a domain you control, never a broad one such as `*.com`.
+Registry clients and the Azure SDKs do not send `Origin`, so the web page check does not affect them.
 
-Requests with an `Origin` header come from web pages. Azcrate accepts them from its own address and from names you configured. To use a registry browser on `http://localhost:8080`, add `--allow-host localhost`; every web page on `localhost` can then use the registry. Registry clients and the Azure SDKs do not send `Origin`.
+### What other machines can reach
+
+By default nothing: both listeners are on `127.0.0.1`. `--bind 0.0.0.0` opens **both** the registry and the admin listener to every machine that can reach yours. The checks above keep websites out, but they are not a login. Those machines can then:
+
+- list, pull and push images, unless you turn on `--auth`, and delete them if you set `--allow-upstream-deletes`
+- read `/status`, `/metrics` and the recent requests in `/requests` on the admin listener, which has no login
+
+`--fault-injection` and `--test-clock` do not start with `--bind 0.0.0.0`, so other machines cannot change faults or the clock.
+
+A container needs `--bind 0.0.0.0`. Publish its ports on loopback, as in the example above: `-p 127.0.0.1:10060:10060 -p 127.0.0.1:10061:10061`. If only the registry is needed, leave out the second one. Other containers on the same network can still reach both.
 
 ### Deletes
 
@@ -93,7 +107,7 @@ If the registry is yours to change, start Azcrate with `--allow-upstream-deletes
 
 ## Interoperability with Azuniverse
 
-Azcrate is part of the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.0`) and composes with the rest of the family over standard Azure/OCI protocols:
+Azcrate is part of the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.4`) and composes with the rest of the family over standard Azure/OCI protocols:
 
 - **Entra ID RS256 OAuth + reader/writer RBAC with [Azguard](https://github.com/monk-eee/azguard):** Point Azcrate at Azguard's live JWKS URL so OCI/ACR clients authenticate with RS256 tokens and auto-refresh across key rotations without restarts:
 
@@ -113,7 +127,7 @@ azcrate serve \
 
 | Product | Azure service | Default ports | Latest |
 | --- | --- | --- | --- |
-| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.3.0` |
+| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.3.4` |
 | **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.5.2` |
 | **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.0` |
 | **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.1.2` |
@@ -197,7 +211,7 @@ Every port can be overridden via CLI flags (`--port`, `--admin-port`). Tests alw
 | Crate | Responsibility |
 | --- | --- |
 | [`azcrate-oci`](crates/azcrate-oci/README.md) | Transport-independent (`axum`/`tokio`-free), zero-`unsafe` OCI/ACR protocol contracts, URL rewriting, seed schema, access classification, and container ownership validation |
-| [`azcrate`](crates/azcrate/README.md) | Streaming OCI/ACR facade binary and library on `azuniverse-* =0.3.0` (`arty`, ring-only TLS, faults, identity, bounded seeding, and optional `up`/`down` launcher) |
+| [`azcrate`](crates/azcrate/README.md) | Streaming OCI/ACR facade binary and library on `azuniverse-* =0.3.4` (`arty`, ring-only TLS, faults, identity, bounded seeding, and optional `up`/`down` launcher) |
 
 ## Run checks locally
 
