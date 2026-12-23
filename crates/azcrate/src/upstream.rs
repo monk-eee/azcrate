@@ -57,9 +57,9 @@ pub enum UpstreamError {
     MetadataTooLarge { limit: usize },
 }
 
-/// Hyper's own message is only "client error (Connect)"; the operating system's reason, such
-/// as too many open files, is further down.
-fn with_causes(error: &dyn std::error::Error) -> String {
+/// Many errors leave out the operating system's reason. Hyper's own message is only "client
+/// error (Connect)"; that there are too many open files is further down.
+pub(crate) fn with_causes(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
     while let Some(error) = cause {

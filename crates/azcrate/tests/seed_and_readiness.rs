@@ -12,6 +12,7 @@ use azuniverse_runtime::Shutdown;
 use azuniverse_runtime::boot::{BootOptions, block_on_with};
 use http::{Method, StatusCode};
 use ohno::AppError;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 use tempfile::TempDir;
 
@@ -208,4 +209,37 @@ fn liveness_checks_process_while_readiness_tracks_backend_and_metrics_stay_bound
         server.stop().await;
         Ok::<(), AppError>(())
     })?
+}
+
+#[test]
+fn a_log_file_that_cannot_be_opened_stops_the_start() -> Result<(), AppError> {
+    let dir = TempDir::new()?;
+    let log = dir.path().join("missing").join("azcrate.log");
+    let Err(reason) = std::fs::File::create(&log) else {
+        return Err(AppError::new("the log file could be created"));
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_azcrate"))
+        .args(["serve", "--registry", "http://127.0.0.1:9"])
+        .args(["--port", "0", "--admin-port", "0", "--in-memory"])
+        .arg("--allow-insecure-http")
+        .arg("--log-file")
+        .arg(&log)
+        .env_remove("AZUNIVERSE_ADMIN_URL")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    for _ in 0..100 {
+        if child.try_wait()?.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Does nothing if it stopped by itself.
+    child.kill()?;
+    let output = child.wait_with_output()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = format!("error: could not open the log file: {reason}");
+    assert!(stderr.contains(&expected), "{stderr}");
+    assert_eq!(output.status.code(), Some(1));
+    Ok(())
 }

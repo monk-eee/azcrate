@@ -4,6 +4,10 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Azcrate no longer starts without the log you asked for.** If the file given with `--log-file` can't be opened, it stops and says why. Before, it ran without any log and didn't tell you.
+
 ## [0.1.4] - 2026-12-24
 
 Upgrade if you use Azcrate with large images, many images or many requests at once, or start it from a script. You don't have to change any settings.
