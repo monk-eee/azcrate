@@ -24,7 +24,7 @@ use crate::oci_client::OciClient;
 use crate::registry::{DEFAULT_MAX_CONCURRENT_REQUESTS, ProxyState, dispatch};
 use crate::request_guard::RequestGuard;
 use crate::seed_runner::apply_seed_file;
-use crate::tls::{TlsListener, prepare_tls};
+use crate::tls::prepare_tls;
 use crate::upstream::{DEFAULT_HEADER_TIMEOUT, UpstreamClient};
 use axum::Router;
 use azcrate_oci::oci::Origin;
@@ -33,8 +33,8 @@ use azuniverse_clock::{Clock, SystemClock, TestClock};
 use azuniverse_faults::Faults;
 use azuniverse_runtime::exec::{spawn, spawn_blocking};
 use azuniverse_runtime::{
-    Admin, AdminAccess, AllowedHost, HealthRegistry, HealthStatus, Readiness, Shutdown, WebOrigin,
-    bind_admin, serve_admin, serve_arty,
+    Admin, AdminAccess, AllowedHost, HealthRegistry, HealthStatus, Readiness, Shutdown,
+    TlsListener, WebOrigin, bind_admin, serve_admin, serve_arty,
 };
 use azuniverse_tls::Settings as TlsSettings;
 use ohno::{AppError, IntoAppError as _};

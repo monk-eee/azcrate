@@ -23,6 +23,7 @@ use azcrate_oci::oci::{
 };
 use azuniverse_clock::Clock;
 use azuniverse_faults::{Faults, Outcome};
+use azuniverse_runtime::discard_body;
 use azuniverse_trace::RequestId;
 use bytes::Bytes;
 use http_body::{Body as HttpBody, Frame, SizeHint};
@@ -64,6 +65,8 @@ pub async fn dispatch(State(state): State<Arc<ProxyState>>, req: Request<Body>) 
 
     // Refuse other websites before auth, faults or the upstream see the request.
     if let Err(refusal) = state.guard.check(req.uri(), req.headers()) {
+        // Otherwise a client that is still sending may lose the connection before it reads why.
+        discard_body(req.into_body()).await;
         let resp = error_response(
             StatusCode::FORBIDDEN,
             "DENIED",

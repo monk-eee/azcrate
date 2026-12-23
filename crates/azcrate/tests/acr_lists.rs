@@ -288,14 +288,21 @@ fn a_push_counts_even_if_its_client_is_gone() -> Result<(), AppError> {
         }
         // The first page is read while the push is on its way, and the client leaves only
         // after the upstream has stored it.
-        let found = manifest_tags(&client, async || {
+        let found = manifest_tags(&client, async |next| {
             held.store.notify_one();
             tokio::select! {
                 result = &mut push => return Err(AppError::new(format!("answered: {result:?}"))),
                 () = held.stored.notified() => {}
             }
             drop(push);
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            // Azcrate notices a moment later that the client is gone.
+            for _ in 0..100 {
+                let (_, page) = get(&client, next).await?;
+                if page.to_string().contains("v-pushed") {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
             Ok(())
         })
         .await?;
@@ -307,10 +314,11 @@ fn a_push_counts_even_if_its_client_is_gone() -> Result<(), AppError> {
     })?
 }
 
-/// Reads the first page of 10 manifests, runs `between`, and returns the tags on all pages.
+/// Reads the first page of 10 manifests, runs `between` with the path of the next one, and
+/// returns the tags on all pages.
 async fn manifest_tags(
     client: &OciClient,
-    between: impl AsyncFnOnce() -> Result<(), AppError>,
+    between: impl AsyncFnOnce(&str) -> Result<(), AppError>,
 ) -> Result<Vec<String>, AppError> {
     let mut tags = Vec::new();
     let mut between = Some(between);
@@ -333,7 +341,7 @@ async fn manifest_tags(
             .and_then(|link| link.strip_prefix('<')?.split_once('>'))
             .map(|(path, _)| path.to_owned());
         if let Some(between) = between.take() {
-            between().await?;
+            between(next.as_deref().unwrap_or_default()).await?;
         }
     }
     tags.sort();
@@ -356,7 +364,7 @@ fn manifest_lists_look_up_each_tag_once_and_never_show_old_tags() -> Result<(), 
         let client = OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?;
         let _ = backend.take_requests();
 
-        let found = manifest_tags(&client, async || Ok(())).await?;
+        let found = manifest_tags(&client, async |_| Ok(())).await?;
         assert_eq!(found, expected);
         let lookups = backend.take_requests();
         let lookups = lookups.iter().filter(|r| r.starts_with("HEAD ")).count();
@@ -365,7 +373,7 @@ fn manifest_lists_look_up_each_tag_once_and_never_show_old_tags() -> Result<(), 
         // A tag pushed straight to the upstream is in the next listing.
         backend.add_tags([(many.clone(), "u-direct".to_owned())]);
         expected.push("u-direct".to_owned());
-        assert_eq!(manifest_tags(&client, async || Ok(())).await?, expected);
+        assert_eq!(manifest_tags(&client, async |_| Ok(())).await?, expected);
 
         // A push through Azcrate shows up in a listing that has already begun. Move the tag of
         // the last manifest, which is on a later page, to a manifest that sorts after it.
@@ -377,7 +385,7 @@ fn manifest_lists_look_up_each_tag_once_and_never_show_old_tags() -> Result<(), 
             return Err(AppError::new("manifest without a tag"));
         };
         let manifest = client.get_manifest(&many, digest, None).await?;
-        let found = manifest_tags(&client, async || {
+        let found = manifest_tags(&client, async |_| {
             client
                 .put_manifest(
                     &many,

@@ -11,6 +11,7 @@ use azuniverse_faults::{Faults, RuleSpec};
 use azuniverse_runtime::Shutdown;
 use azuniverse_runtime::boot::{BootOptions, block_on_with};
 use azuniverse_runtime::exec::spawn;
+use azuniverse_tls::Settings;
 use bytes::Bytes;
 use futures_util::{StreamExt as _, future, stream};
 use http::{HeaderMap, Method, Request, StatusCode, header};
@@ -259,6 +260,41 @@ fn requests_at_once_are_unlimited_unless_a_limit_is_set() -> Result<(), AppError
             assert_eq!(at_once(&server, count).await?, expected, "{limit:?}");
             server.stop().await;
         }
+        backend.stop().await;
+        Ok::<(), AppError>(())
+    })?
+}
+
+#[test]
+fn a_silent_https_client_does_not_hold_up_others() -> Result<(), AppError> {
+    block_on_with(&BootOptions::new("limits-silent-tls"), |_| async {
+        let backend = common::MockOciBackend::start().await?;
+        let mut options = ServerOptions::ephemeral_http(backend.origin.clone());
+        options.tls = Some(Settings::Generate);
+        let server = start_server(options, Shutdown::new()).await?;
+        let ca = server
+            .ca_pem_path
+            .as_ref()
+            .ok_or_else(|| AppError::new("no CA certificate"))?;
+        let client = OciClient::new(
+            server.external_origin.clone(),
+            &[ca.as_path()],
+            DEFAULT_HEADER_TIMEOUT,
+        )?;
+
+        let silent = TcpStream::connect(server.data_addr).await?;
+        // Less than a handshake may take, so waiting for the silent client fails the test.
+        let answered = tokio::time::timeout(Duration::from_secs(5), client.check_v2()).await;
+        assert!(matches!(answered, Ok(Ok(StatusCode::OK))), "{answered:?}");
+        // It was still connected all the time.
+        let read = silent.try_read(&mut [0; 1]);
+        assert!(
+            matches!(&read, Err(error) if error.kind() == io::ErrorKind::WouldBlock),
+            "{read:?}"
+        );
+
+        drop(silent);
+        server.stop().await;
         backend.stop().await;
         Ok::<(), AppError>(())
     })?
