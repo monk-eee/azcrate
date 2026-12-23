@@ -104,6 +104,41 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  image:
+    name: Container image (${{ matrix.arch }})
+    needs: [metadata, archives]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: native-${{ matrix.target }}
+          path: dist
+      - name: Build the image from the release archive and start it
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -d -m 0700 prebuilt/data
+          mkdir -p "prebuilt/linux/${{ matrix.arch }}"
+          tar -xzf "dist/azcrate-${RELEASE_VERSION}-${{ matrix.target }}.tar.gz" -C "prebuilt/linux/${{ matrix.arch }}" azcrate
+          docker build --target prebuilt -t azcrate:candidate .
+          python3 packaging/check_image.py --image azcrate:candidate --version "$RELEASE_VERSION"
+
   bundle:
     needs: [metadata, archives]
     runs-on: ubuntu-24.04
@@ -161,7 +196,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [metadata, bundle]
+    needs: [metadata, bundle, image]
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
