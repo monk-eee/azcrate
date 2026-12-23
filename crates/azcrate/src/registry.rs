@@ -159,10 +159,11 @@ pub async fn dispatch(State(state): State<Arc<ProxyState>>, req: Request<Body>) 
         error_response(
             StatusCode::METHOD_NOT_ALLOWED,
             "UNSUPPORTED",
+            // The setting comes first: some clients show only the start of an error.
             &format!(
-                "azcrate does not pass {method} requests for stored content on to the upstream \
-                 registry. To allow them, restart azcrate with --allow-upstream-deletes or set \
-                 {ALLOW_UPSTREAM_DELETES_ENV}=true"
+                "Nothing was deleted. If this registry is yours to change, start azcrate with \
+                 --allow-upstream-deletes. Azcrate can't tell a throwaway registry from a real \
+                 one, and deletes can't be undone. {ALLOW_UPSTREAM_DELETES_ENV}=true does the same."
             ),
             None,
             &request_id,

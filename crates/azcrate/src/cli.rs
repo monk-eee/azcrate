@@ -3,7 +3,7 @@
 use crate::access::{AccessPolicy, BasicCredential, BearerValidator};
 use crate::conformance;
 use crate::host_reg;
-use crate::launcher_exec::{owns_backend, start_owned, stop_owned};
+use crate::launcher_exec::{start_owned, stop_owned};
 use crate::oci_client::OciClient;
 use crate::registry::ALLOW_UPSTREAM_DELETES_ENV;
 use crate::request_guard::ALLOW_HOST_ENV;
@@ -122,7 +122,7 @@ struct ServeCmd {
     #[arg(long = "allow-host", value_name = "HOST")]
     allow_hosts: Vec<String>,
     /// Pass deletes on to the upstream registry (also `AZCRATE_ALLOW_UPSTREAM_DELETES=true`).
-    /// Not needed for a backend started with `azcrate up` under the same `--location`.
+    /// Deletes can't be undone, so only use this for a registry that is yours to change.
     #[arg(long)]
     allow_upstream_deletes: bool,
     /// PEM server certificate chain path (must be paired with `--tls-key`).
@@ -240,6 +240,12 @@ fn run() -> Result<(), AppError> {
             println!(
                 "azcrate backend ready: engine={} container={} origin=http://127.0.0.1:{} owner_id={}",
                 state.engine, state.container_name, state.registry_port, state.owner_id
+            );
+            println!(
+                "\nStart Azcrate in front of it:\n\n  azcrate serve --registry http://127.0.0.1:{} --location \"{}\" --allow-upstream-deletes\n\n\
+                 --allow-upstream-deletes lets clients delete images from this registry. Leave it out to keep them.",
+                state.registry_port,
+                location.display()
             );
             Ok(())
         }
@@ -362,12 +368,7 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
 
     let mut allow_hosts = cmd.allow_hosts.clone();
     allow_hosts.extend(allow_hosts_from_env()?);
-    let allow_upstream_deletes = cmd.allow_upstream_deletes
-        || upstream_deletes_from_env()?
-        || runtime
-            .location
-            .as_deref()
-            .is_some_and(|location| owns_backend(location, &registry_origin));
+    let allow_upstream_deletes = cmd.allow_upstream_deletes || upstream_deletes_from_env()?;
 
     let host_admin_url = std::env::var(host_reg::ADMIN_URL_ENV).ok();
 

@@ -82,10 +82,16 @@ fn deletes_stay_local_by_default_with_and_without_auth() -> Result<(), AppError>
             options.access = access;
             for (status, body, forwarded) in exchange(options, &backend, &deletes).await? {
                 assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{body}");
+                // The Azuniverse 0.3.3 Registry Explorer shows the first 200 bytes.
+                assert!(
+                    body.get(..200)
+                        .is_some_and(|start| start.contains("--allow-upstream-deletes")),
+                    "{body}"
+                );
                 let body: Value = serde_json::from_str(&body)?;
                 assert_eq!(body["errors"][0]["code"], "UNSUPPORTED");
                 let message = body["errors"][0]["message"].as_str().unwrap_or_default();
-                assert!(message.contains("--allow-upstream-deletes"), "{message}");
+                assert!(message.contains("can't be undone"), "{message}");
                 assert!(
                     message.contains("AZCRATE_ALLOW_UPSTREAM_DELETES=true"),
                     "{message}"

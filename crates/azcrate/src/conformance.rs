@@ -59,7 +59,7 @@ pub fn render(format: ConformanceFormat) -> String {
             },
             Capability {
                 area: "OCI content deletion",
-                contract: "DELETE manifests, tags and blobs with --allow-upstream-deletes or an 'azcrate up' backend; otherwise 405 and never forwarded",
+                contract: "DELETE manifests, tags and blobs with --allow-upstream-deletes; otherwise 405 and never forwarded",
                 status: "supported",
             },
             Capability {

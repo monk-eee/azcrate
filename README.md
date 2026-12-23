@@ -43,6 +43,7 @@ cargo install azcrate --locked
 
 # Option A: managed Distribution 3.0.0 backend + Azcrate facade (Probes Podman then Docker)
 azcrate up --engine auto --location ./data
+# Then run the `azcrate serve` command that it prints.
 # Stop and optionally wipe state:
 # azcrate down --location ./data --clean
 ```
@@ -86,9 +87,9 @@ Requests with an `Origin` header come from web pages. Azcrate accepts them from 
 
 ### Deletes
 
-Azcrate keeps no content of its own: everything lives in the registry you name with `--registry`. By default it does not pass deletes on to that registry, so a delete against Azcrate cannot remove content from a shared or real one. Clients get `405 UNSUPPORTED` with the setting to use.
+Azcrate keeps no content of its own: everything lives in the registry you name with `--registry`. By default it does not pass deletes on to that registry, so a delete against Azcrate cannot remove content from a shared or real one. Azcrate cannot tell a throwaway registry from a real one, and a delete cannot be undone. Clients get `405 UNSUPPORTED` with this reason and the setting to use.
 
-If the registry is yours to change, start Azcrate with `--allow-upstream-deletes` or set `AZCRATE_ALLOW_UPSTREAM_DELETES=true`. You do not need this for a backend started with `azcrate up` when `azcrate serve` uses the same `--location` and the `http://127.0.0.1:<port>` address that `up` printed. Pushes always go through, including one that moves a tag.
+If the registry is yours to change, start Azcrate with `--allow-upstream-deletes` or set `AZCRATE_ALLOW_UPSTREAM_DELETES=true`. `azcrate up` prints a serve command that includes the flag, because it just created that registry for you. Pushes always go through, including one that moves a tag.
 
 ## Interoperability with Azuniverse
 
