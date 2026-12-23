@@ -125,7 +125,8 @@ struct ServeCmd {
     #[arg(long = "allow-host", value_name = "NAME")]
     allow_hosts: Vec<AllowedHost>,
     /// Accept registry requests from a web page at this exact origin, such as
-    /// `http://localhost:8080` (repeatable; also `AZCRATE_ALLOW_ORIGIN`, comma-separated).
+    /// `http://localhost:8080` (repeatable; also `AZCRATE_ALLOW_ORIGIN`, comma-separated). The
+    /// browser shows the page the replies only if the upstream registry sends CORS headers.
     #[arg(long = "allow-origin", value_name = "ORIGIN")]
     allow_origins: Vec<WebOrigin>,
     #[command(flatten)]

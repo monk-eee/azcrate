@@ -20,7 +20,7 @@ Azcrate delegates content-addressed storage, upload sessions, and garbage collec
 
 ## Status
 
-**[`v0.1.2`](https://github.com/monk-eee/azcrate/releases/tag/v0.1.2) published (`azcrate-oci` and `azcrate` on [crates.io](https://crates.io/crates/azcrate), Homebrew `monk-eee/tap/azcrate`, multi-arch `ghcr.io/monk-eee/azcrate:0.1.2`, and 6 signed native binaries on GitHub Releases).**
+**[`v0.1.3`](https://github.com/monk-eee/azcrate/releases/tag/v0.1.3) published (`azcrate-oci` and `azcrate` on [crates.io](https://crates.io/crates/azcrate), Homebrew `monk-eee/tap/azcrate`, multi-arch `ghcr.io/monk-eee/azcrate:0.1.3`, and 6 signed native binaries on GitHub Releases).**
 
 - **Control experiment verified**: CNCF Distribution `3.0.0` (`docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e`) passed live ORAS `v1.2.3` push, tag-to-digest resolution, tag move + immutable old-digest pull, nested repositories, and negative checks. See the [control experiment report](docs/control-experiment.md).
 - **Streaming OCI Distribution v2 facade**: Zero full-layer buffering between Axum and Hyper on `arty` workers. Measured **2–3 MiB RSS delta** while streaming a 256 MiB layer (budget: `< 64 MiB`). Preserves raw paths, opaque upload query state, `Range` (`206`/`416`), `ETag`, `Docker-Content-Digest`, `HEAD` semantics, and negotiated media types; strips hop-by-hop headers and client credentials; rewrites only backend-owned `Location`/`Link` URLs.
@@ -59,7 +59,7 @@ Or run the multi-arch distroless container from GHCR against an existing Distrib
 
 ```sh
 docker run --rm -p 127.0.0.1:10060:10060 -p 127.0.0.1:10061:10061 \
-  ghcr.io/monk-eee/azcrate:0.1.2 \
+  ghcr.io/monk-eee/azcrate:0.1.3 \
   serve --registry http://host.docker.internal:5000 --bind 0.0.0.0 --allow-insecure-http
 ```
 
@@ -76,9 +76,9 @@ Both listeners refuse requests that other websites send. The check runs before a
 
 | How you reach Azcrate | What to set |
 | --- | --- |
-| The registry (`10060`) by `localhost`, any IP address, a name without a dot such as the Compose service name `azcrate`, a name ending in `.localhost`, `.internal`, `.local`, `.invalid` or `.test`, or a registry name such as `example.azurecr.io` | Nothing. Any port works. |
+| The registry (`10060`) by `localhost`, any IP address, a name without a dot such as the Compose service name `azcrate`, a name ending in `.localhost`, `.internal`, `.local`, `.invalid` or `.test`, or a registry name such as `example.azurecr.io` (one part before `.azurecr.io`) | Nothing. Any port works. |
 | The registry by a name in `--external-origin`, `--tls-host` or your own `--tls-cert` or `--tls-pfx` certificate | Nothing |
-| The registry by any other name, such as `registry.example.com`, `azcrate.my-namespace` in Kubernetes or `azcrate.my-network` in Docker | `--allow-host registry.example.com` |
+| The registry by any other name, such as `registry.example.com`, `azcrate.my-namespace` in Kubernetes, `azcrate.my-network` in Docker or `example.eastus.data.azurecr.io` | `--allow-host registry.example.com` |
 | The registry from a web page on another address, such as a registry browser on `http://localhost:8080` | `--allow-origin http://localhost:8080` |
 | The admin listener (`10061`) by `localhost`, `127.0.0.1` or `[::1]` | Nothing. Any port works. |
 | The admin listener by IP address or container name, when `--bind` is not loopback | Nothing |
@@ -87,6 +87,8 @@ Both listeners refuse requests that other websites send. The check runs before a
 Repeat a flag for each value, or use the comma-separated `AZCRATE_ALLOW_HOST`, `AZCRATE_ALLOW_ORIGIN` and `AZCRATE_ALLOW_ADMIN_HOST`. Values are exact, and names have no scheme or port. A wildcard in `--tls-host` or in your certificate covers one label, so only use one for a domain you control. `/healthz` and `/readyz` answer any name.
 
 Registry clients and the Azure SDKs do not send `Origin`, so the web page check does not affect them.
+
+A web page needs more than `--allow-origin` to read replies. On `/v2/`, Azcrate passes on the CORS headers of the upstream registry. It adds none itself, so pages cannot read `/acr/v1/`. If the upstream does not send `Access-Control-Allow-Origin` for that page, the browser hides the reply. For CNCF Distribution, set them under `http.headers` in its configuration.
 
 ### What other machines can reach
 
@@ -132,13 +134,13 @@ azcrate serve \
 | **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.0` |
 | **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.1.2` |
 | **[Azguard](https://github.com/monk-eee/azguard)** | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.1.3` |
-| **Azcrate** *(this repo)* | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.2` |
+| **Azcrate** *(this repo)* | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.3` |
 
 ## Use in CI (GitHub Actions & Azure DevOps)
 
 ### GitHub Actions
 
-Pair the pinned CNCF Distribution `3.0.0` service with `ghcr.io/monk-eee/azcrate:0.1.2` (its default `CMD` targets `http://distribution:5000`):
+Pair the pinned CNCF Distribution `3.0.0` service with `ghcr.io/monk-eee/azcrate:0.1.3` (its default `CMD` targets `http://distribution:5000`):
 
 ```yaml
 jobs:
@@ -148,7 +150,7 @@ jobs:
       distribution:
         image: registry:3.0.0
       azcrate:
-        image: ghcr.io/monk-eee/azcrate:0.1.2
+        image: ghcr.io/monk-eee/azcrate:0.1.3
         ports:
           - 10060:10060
           - 10061:10061
@@ -178,7 +180,7 @@ resources:
     - container: distribution
       image: registry:3.0.0
     - container: azcrate
-      image: ghcr.io/monk-eee/azcrate:0.1.2
+      image: ghcr.io/monk-eee/azcrate:0.1.3
       ports:
         - 10060:10060
         - 10061:10061

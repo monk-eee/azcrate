@@ -4,6 +4,8 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-23
+
 Upgrade if you run Azcrate 0.1.2 or earlier. This release keeps other websites away from a local Azcrate, and keeps deletes away from the registry behind it unless you allow them.
 
 ### What may break
@@ -11,14 +13,14 @@ Upgrade if you run Azcrate 0.1.2 or earlier. This release keeps other websites a
 | If you | You now get | Do this |
 | --- | --- | --- |
 | Delete images through Azcrate, also with the Delete button in the Azuniverse Registry Explorer | `405` | Add `--allow-upstream-deletes`. This applies to every registry, including a local container. |
-| Reach the registry by a DNS name of your own, such as `registry.example.com`, `azcrate.my-namespace` in Kubernetes or `azcrate.my-network` in Docker | `403` | Add `--allow-host NAME` |
-| Use a registry web page on another address, such as `http://localhost:8080` | `403` | Add `--allow-origin http://localhost:8080` |
+| Reach the registry by a DNS name of your own, such as `registry.example.com`, `azcrate.my-namespace` in Kubernetes or `azcrate.my-network` in Docker, or by a longer Azure name such as `example.eastus.data.azurecr.io` | `403` | Add `--allow-host NAME` |
+| Use a registry web page on another address, such as `http://localhost:8080` | `403` | Add `--allow-origin http://localhost:8080`. The upstream registry must also send CORS headers, or the browser hides the replies. |
 | Call the admin listener by a name other than `localhost`, for example `host.docker.internal` from a container while Azcrate runs outside containers | `403` | Add `--allow-admin-host NAME` |
 | Build on the `azcrate` library | A compile error | Set the new `ServerOptions` fields, or start from `ServerOptions::ephemeral_http` |
 
 Each flag has an environment variable: `AZCRATE_ALLOW_UPSTREAM_DELETES=true`, and `AZCRATE_ALLOW_HOST`, `AZCRATE_ALLOW_ORIGIN` and `AZCRATE_ALLOW_ADMIN_HOST` with comma-separated values. The refusal names the flag.
 
-These need no change: `localhost`, IP addresses, names without a dot such as the Compose service name `azcrate`, names ending in `.localhost`, `.internal`, `.local`, `.invalid` or `.test`, `*.azurecr.io`, and names in `--external-origin`, `--tls-host` or your own certificate. Docker, Podman, containerd, ORAS, Helm, crane and the Azure SDKs work as before. So do pushes, moving a tag and cancelling an upload.
+These need no change: `localhost`, IP addresses, names without a dot such as the Compose service name `azcrate`, names ending in `.localhost`, `.internal`, `.local`, `.invalid` or `.test`, registry names with one part before `.azurecr.io` such as `example.azurecr.io`, and names in `--external-origin`, `--tls-host` or your own certificate. Docker, Podman, containerd, ORAS, Helm, crane and the Azure SDKs work as before. So do pushes, moving a tag and cancelling an upload.
 
 ### Security
 

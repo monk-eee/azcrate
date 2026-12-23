@@ -36,6 +36,7 @@ The rules are shared by the emulator family and come from `azuniverse-runtime` (
 
 - **Host** (or HTTP/2 `:authority`; when both are present they must agree): exactly one, well-formed, on any port. Accepted: IP addresses, single-label names, `*.localhost`, `*.internal`, `*.local`, `*.invalid`, `*.test`, `*.azurecr.io` (one label), the host of `--external-origin`, `--tls-host`, the DNS names in a supplied certificate, and `--allow-host` / `AZCRATE_ALLOW_HOST`.
 - **Origin**: usually absent. When present it must be the request's own scheme, host and port, the external origin, or an exact origin from `--allow-origin` / `AZCRATE_ALLOW_ORIGIN`. Names the listener answers to are not trusted as web pages. `null` is always refused.
+- On `/v2/` Azcrate passes on the upstream's CORS headers. It adds none, so an accepted page can read replies only if the upstream allows it.
 - Refusals are `403` in the OCI error envelope with code `DENIED`. They name the setting, carry no CORS headers and are never forwarded. This includes `OPTIONS`.
 
 **Admin listener.** On loopback it answers loopback names and addresses. On any other address it also answers IP addresses, single-label names and private suffixes. `--allow-admin-host` / `AZCRATE_ALLOW_ADMIN_HOST` adds names. `Origin`, when present, must match the address. `/healthz` and `/readyz` answer any name when there is no `Origin`. Refusals are `403` JSON with `error` set to `forbidden`.
