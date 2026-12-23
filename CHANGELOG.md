@@ -31,6 +31,8 @@ These need no change: `localhost`, IP addresses, names without a dot such as the
 
 ### Fixed
 
+- **The arm64 container image starts.** The 0.1.2 image stopped at once on arm64, because the program needed a newer glibc than the image has. The amd64 image was not affected. Both are now started and checked before a release is published.
+- The Linux downloads also run on older systems, such as Ubuntu 22.04.
 - `azcrate up` printed the old port when the container engine gave a restarted backend a new one.
 
 ### Changed
