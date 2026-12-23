@@ -1,216 +1,89 @@
-//! Host and Origin rule for the registry listener.
+//! Which requests the registry listener answers.
 //!
-//! The registry answers names that can only mean this machine or a private network,
-//! plus the names the user configured. Registry clients never send `Origin`, so a
-//! request that carries one comes from a web page and must come from this server
-//! or from a configured name.
+//! The rules themselves are shared by the emulator family and live in
+//! `azuniverse-runtime`. This module adds the registry's own names. Registry clients
+//! send no `Origin`, so a request that carries one comes from a web page and must
+//! come from this server or from an exact origin the user listed.
 
 use azcrate_oci::oci::Origin;
-use http::{HeaderMap, Request, StatusCode, Uri, header};
-use ohno::AppError;
+use azuniverse_runtime::{AllowedHost, DataHosts, PageOrigin, WebOrigin};
+use http::{HeaderMap, Uri};
+use ohno::{AppError, IntoAppError as _};
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// Environment variable holding extra accepted host names, separated by commas.
+/// Environment variable holding extra host names, separated by commas.
 pub const ALLOW_HOST_ENV: &str = "AZCRATE_ALLOW_HOST";
+/// Environment variable holding extra trusted web origins, separated by commas.
+pub const ALLOW_ORIGIN_ENV: &str = "AZCRATE_ALLOW_ORIGIN";
 
-/// Suffixes that never resolve to a stranger's server. Covers `host.docker.internal`,
-/// `host.containers.internal` and `*.azurecr.io` (used with a hosts-file entry).
-const ACCEPTED_SUFFIXES: &[&str] = &[
-    ".localhost",
-    ".internal",
-    ".local",
-    ".invalid",
-    ".test",
-    ".azurecr.io",
-];
-
-/// A parsed, lowercased host without its port.
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum HostName {
-    Ip(IpAddr),
-    Dns(String),
-}
-
-impl HostName {
-    /// Parses an IPv4 address or DNS name. Underscores are valid in Compose service names.
-    fn parse(raw: &str) -> Option<Self> {
-        if let Ok(ip) = raw.parse::<Ipv4Addr>() {
-            return Some(Self::Ip(ip.into()));
-        }
-        let valid = raw.len() <= 253
-            && raw.split('.').all(|label| {
-                (1..=63).contains(&label.len())
-                    && label
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            });
-        valid.then(|| Self::Dns(raw.to_ascii_lowercase()))
-    }
-
-    fn is_accepted_by_default(&self) -> bool {
-        match self {
-            Self::Ip(_) => true,
-            Self::Dns(name) => {
-                !name.contains('.')
-                    || ACCEPTED_SUFFIXES
-                        .iter()
-                        .any(|suffix| name.ends_with(suffix))
-            }
-        }
-    }
-
-    /// Whether every local process shares this name, so it cannot identify one web app.
-    fn is_shared(&self) -> bool {
-        match self {
-            Self::Ip(_) => true,
-            Self::Dns(name) => name == "localhost",
-        }
-    }
-}
-
-impl fmt::Display for HostName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Ip(ip) => ip.fmt(f),
-            Self::Dns(name) => f.write_str(name),
-        }
-    }
-}
-
-#[derive(Debug, Eq, PartialEq)]
-struct Authority {
-    name: HostName,
-    port: Option<u16>,
-}
-
-impl Authority {
-    fn parse(raw: &str) -> Option<Self> {
-        let (name, tail) = if let Some(rest) = raw.strip_prefix('[') {
-            let (v6, tail) = rest.split_once(']')?;
-            (HostName::Ip(v6.parse::<Ipv6Addr>().ok()?.into()), tail)
-        } else {
-            let (name, tail) = raw.split_at(raw.find(':').unwrap_or(raw.len()));
-            (HostName::parse(name)?, tail)
-        };
-        let port = if tail.is_empty() {
-            None
-        } else {
-            let digits = tail.strip_prefix(':')?;
-            if !digits.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            Some(digits.parse().ok()?)
-        };
-        Some(Self { name, port })
-    }
-}
-
-#[derive(Clone, Debug)]
-enum NameRule {
-    Exact(HostName),
-    /// `*.suffix` from a wildcard certificate name; stores `.suffix`.
-    OneLabel(String),
-}
-
-impl NameRule {
-    fn matches(&self, host: &HostName) -> bool {
-        match (self, host) {
-            (Self::Exact(name), host) => name == host,
-            (Self::OneLabel(suffix), HostName::Dns(name)) => name
-                .strip_suffix(suffix.as_str())
-                .is_some_and(|label| !label.is_empty() && !label.contains('.')),
-            (Self::OneLabel(_), HostName::Ip(_)) => false,
-        }
-    }
-
-    fn from_tls_host(raw: &str) -> Option<Self> {
-        if let Some(parent) = raw.strip_prefix("*.") {
-            return match HostName::parse(parent)? {
-                HostName::Dns(name) => Some(Self::OneLabel(format!(".{name}"))),
-                HostName::Ip(_) => None,
-            };
-        }
-        HostName::parse(raw)
-            .filter(|name| !name.is_shared())
-            .map(Self::Exact)
-    }
-}
+/// A hosts file may point a real registry name here.
+const ACR_NAMES: &str = "*.azurecr.io";
 
 /// Why the registry refused a request before looking at it further.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Refusal {
-    /// No `Host`, more than one, or one that is not `name[:port]`.
-    InvalidHost,
-    HostNotAllowed(String),
-    /// Holds the origin's host when it has one (`null` and malformed values do not).
-    OriginNotAllowed(Option<String>),
-}
-
-impl Refusal {
-    #[must_use]
-    pub const fn status(&self) -> StatusCode {
-        match self {
-            Self::InvalidHost => StatusCode::BAD_REQUEST,
-            Self::HostNotAllowed(_) | Self::OriginNotAllowed(_) => StatusCode::FORBIDDEN,
-        }
-    }
+    /// `Host` is missing, repeated, malformed or not an accepted name.
+    Host,
+    /// `Origin` is another web page.
+    Origin,
 }
 
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidHost => {
-                f.write_str("send exactly one valid Host header, such as 127.0.0.1:10060")
-            }
-            Self::HostNotAllowed(name) => write!(
+            Self::Host => write!(
                 f,
-                "azcrate does not accept the host name '{name}'. If you trust it, restart azcrate \
-                 with --allow-host {name} or set {ALLOW_HOST_ENV}={name}"
+                "Azcrate does not answer to this host name. Use localhost or 127.0.0.1, or start \
+                 azcrate with --allow-host NAME or {ALLOW_HOST_ENV}=NAME."
             ),
-            Self::OriginNotAllowed(Some(name)) => write!(
+            Self::Origin => write!(
                 f,
-                "azcrate does not accept requests from web pages on '{name}'. If you trust it, \
-                 restart azcrate with --allow-host {name} or set {ALLOW_HOST_ENV}={name}"
+                "Azcrate refuses requests from other web pages. If you trust this one, start \
+                 azcrate with --allow-origin ORIGIN or {ALLOW_ORIGIN_ENV}=ORIGIN, such as \
+                 http://localhost:8080."
             ),
-            Self::OriginNotAllowed(None) => {
-                f.write_str("azcrate does not accept requests from this web page's origin")
-            }
         }
     }
 }
 
-/// The names and origins one running registry listener accepts.
+/// The names and web origins one running registry listener accepts.
 #[derive(Clone, Debug)]
 pub struct RequestGuard {
+    hosts: DataHosts,
     scheme: &'static str,
-    external_origin: Origin,
-    names: Vec<NameRule>,
+    trusted_origins: Vec<WebOrigin>,
 }
 
 impl RequestGuard {
-    /// Builds the rule for a listener serving `scheme`.
+    /// Builds the rule for a listener serving `scheme`. Certificate names and
+    /// `allow_hosts` say what the listener is called; only `allow_origins` and
+    /// `external_origin` say which web pages to trust.
     ///
     /// # Errors
     ///
-    /// Fails when an `allow_hosts` entry is not a plain host name or IP address.
+    /// Fails when `external_origin` is not a web origin.
     pub fn new(
         scheme: &'static str,
-        external_origin: Origin,
-        tls_hosts: &[String],
-        allow_hosts: &[String],
+        external_origin: &Origin,
+        certificate_names: &[String],
+        allow_hosts: Vec<AllowedHost>,
+        allow_origins: Vec<WebOrigin>,
     ) -> Result<Self, AppError> {
-        let mut names = allow_hosts
-            .iter()
-            .map(|raw| parse_allow_host(raw).map(NameRule::Exact))
-            .collect::<Result<Vec<_>, _>>()?;
-        // `azuniverse-tls` reports invalid certificate names; one it never sees cannot match.
-        names.extend(tls_hosts.iter().filter_map(|h| NameRule::from_tls_host(h)));
-        names.extend(NameRule::from_tls_host(external_origin.host()));
+        let hosts = DataHosts::new()
+            .allow_hosts(allow_hosts)
+            .allow_certificate_names(certificate_names.iter().map(String::as_str))
+            .allow_certificate_names([ACR_NAMES, external_origin.host()]);
+        let mut trusted_origins = allow_origins;
+        trusted_origins.push(
+            external_origin
+                .to_string()
+                .parse::<WebOrigin>()
+                .into_app_err("external origin is not a web origin")?,
+        );
         Ok(Self {
+            hosts,
             scheme,
-            external_origin,
-            names,
+            trusted_origins,
         })
     }
 
@@ -219,296 +92,112 @@ impl RequestGuard {
     /// # Errors
     ///
     /// Returns the [`Refusal`] to send back.
-    pub fn check<B>(&self, request: &Request<B>) -> Result<(), Refusal> {
-        let target = request_authority(request.headers(), request.uri())?;
-        if !target.name.is_accepted_by_default() && !self.is_configured(&target.name) {
-            return Err(Refusal::HostNotAllowed(target.name.to_string()));
+    pub fn check(&self, uri: &Uri, headers: &HeaderMap) -> Result<(), Refusal> {
+        self.hosts.check(uri, headers).map_err(|_| Refusal::Host)?;
+        match PageOrigin::of(uri, headers) {
+            PageOrigin::Absent => Ok(()),
+            PageOrigin::Same(origin) if origin.scheme() == self.scheme => Ok(()),
+            PageOrigin::Same(origin) | PageOrigin::Other(origin)
+                if self.trusted_origins.contains(&origin) =>
+            {
+                Ok(())
+            }
+            _ => Err(Refusal::Origin),
         }
-        self.check_origin(request.headers(), &target)
-    }
-
-    fn check_origin(&self, headers: &HeaderMap, target: &Authority) -> Result<(), Refusal> {
-        let mut values = headers.get_all(header::ORIGIN).iter();
-        let Some(value) = values.next() else {
-            return Ok(());
-        };
-        let refused = Refusal::OriginNotAllowed;
-        if values.next().is_some() {
-            return Err(refused(None));
-        }
-        let origin = value.to_str().ok().and_then(|v| Origin::parse(v).ok());
-        let Some((origin, name)) =
-            origin.and_then(|o| Authority::parse(&o.authority()).map(|a| (o, a.name)))
-        else {
-            return Err(refused(None));
-        };
-
-        let default_port = if self.scheme == "https" { 443 } else { 80 };
-        let is_own = origin.scheme() == self.scheme
-            && name == target.name
-            && origin.effective_port() == target.port.unwrap_or(default_port);
-        if is_own || origin.same_origin(&self.external_origin) || self.is_configured(&name) {
-            Ok(())
-        } else {
-            Err(refused(Some(name.to_string())))
-        }
-    }
-
-    fn is_configured(&self, host: &HostName) -> bool {
-        self.names.iter().any(|rule| rule.matches(host))
-    }
-}
-
-fn parse_allow_host(raw: &str) -> Result<HostName, AppError> {
-    let raw = raw.trim();
-    raw.parse::<IpAddr>()
-        .map(HostName::Ip)
-        .ok()
-        .or_else(|| HostName::parse(raw))
-        .ok_or_else(|| {
-            AppError::new(format!(
-                "invalid --allow-host or {ALLOW_HOST_ENV} value '{raw}': use a host name or IP \
-                 address without a scheme, port, path or wildcard"
-            ))
-        })
-}
-
-/// Reads the requested authority from `Host` (HTTP/1.1) or `:authority` (HTTP/2).
-fn request_authority(headers: &HeaderMap, uri: &Uri) -> Result<Authority, Refusal> {
-    let parse = |raw: &str| Authority::parse(raw).ok_or(Refusal::InvalidHost);
-    let mut values = headers.get_all(header::HOST).iter();
-    let from_header = values
-        .next()
-        .map(|v| v.to_str().map_err(|_| Refusal::InvalidHost).and_then(parse))
-        .transpose()?;
-    if values.next().is_some() {
-        return Err(Refusal::InvalidHost);
-    }
-    let from_uri = uri.authority().map(|a| parse(a.as_str())).transpose()?;
-    match (from_uri, from_header) {
-        (Some(uri), Some(host)) if uri.name != host.name => Err(Refusal::InvalidHost),
-        (Some(authority), _) | (None, Some(authority)) => Ok(authority),
-        (None, None) => Err(Refusal::InvalidHost),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use http::{HeaderValue, header};
 
-    fn guard(
-        external: &str,
-        tls_hosts: &[&str],
-        allow_hosts: &[&str],
-    ) -> Result<RequestGuard, AppError> {
-        let owned = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    fn guard() -> Result<RequestGuard, AppError> {
         RequestGuard::new(
             "https",
-            Origin::parse(external)?,
-            &owned(tls_hosts),
-            &owned(allow_hosts),
+            &Origin::parse("https://registry.example.com:8443")?,
+            &[
+                "*.wild.example.com".to_owned(),
+                "san.example.com".to_owned(),
+                "localhost".to_owned(),
+            ],
+            vec!["extra.example.com".parse()?, "192.0.2.10".parse()?],
+            vec!["http://localhost:8080".parse()?],
         )
     }
 
-    fn check(
-        guard: &RequestGuard,
-        host: &str,
-        origin: Option<&str>,
-    ) -> Result<Result<(), Refusal>, AppError> {
-        let mut request = Request::builder().uri("/v2/").header(header::HOST, host);
+    fn check(host: &str, origin: Option<&str>) -> Result<Result<(), Refusal>, AppError> {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_str(host)?);
         if let Some(origin) = origin {
-            request = request.header(header::ORIGIN, origin);
+            headers.insert(header::ORIGIN, HeaderValue::from_str(origin)?);
         }
-        Ok(guard.check(&request.body(())?))
+        Ok(guard()?.check(&Uri::from_static("/v2/"), &headers))
     }
 
     #[test]
-    fn accepts_local_and_private_names_on_any_port() -> Result<(), AppError> {
-        let guard = guard("https://127.0.0.1:10060", &[], &[])?;
+    fn answers_private_registry_certificate_and_added_names() -> Result<(), AppError> {
         for host in [
-            "localhost",
-            "LOCALHOST:10060",
-            "registry.localhost",
-            "127.0.0.1:49152",
-            "192.0.2.10",
+            "localhost:49152",
+            "127.0.0.1:10060",
             "[::1]:10060",
-            "[2001:db8::1]",
             "azcrate:10060",
-            "my_registry-1",
-            "registry.internal",
             "host.docker.internal:10060",
-            "host.containers.internal",
-            "devbox.local",
-            "registry.invalid",
-            "registry.test",
             "example.azurecr.io",
-            "example.eastus.data.azurecr.io",
-        ] {
-            assert_eq!(check(&guard, host, None)?, Ok(()), "{host}");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn refuses_public_and_lookalike_names() -> Result<(), AppError> {
-        let guard = guard("https://127.0.0.1:10060", &[], &[])?;
-        for host in [
-            "registry.example.com",
-            "localhost.example.com",
-            "127.0.0.1.example.com",
-            "azurecr.io",
-            "example.azurecr.io.example.com",
-            "exampleazurecr.io",
-            "host.docker.internal.example.com",
-        ] {
-            assert_eq!(
-                check(&guard, host, None)?,
-                Err(Refusal::HostNotAllowed(host.to_owned())),
-                "{host}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn refuses_malformed_hosts() -> Result<(), AppError> {
-        let guard = guard("https://127.0.0.1:10060", &[], &[])?;
-        for host in [
-            "",
-            ":10060",
-            "localhost.",
-            "localhost:",
-            "localhost:+80",
-            "localhost:65536",
-            "localhost:80:80",
-            "localhost, example.com",
-            "localhost/path",
-            "user@localhost",
-            "::1",
-            "[::1",
-            "[localhost]",
-            "[::1]x",
-            "a..local",
-        ] {
-            assert_eq!(
-                check(&guard, host, None)?,
-                Err(Refusal::InvalidHost),
-                "{host}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn configured_names_are_accepted_as_host_and_origin() -> Result<(), AppError> {
-        let guard = guard(
-            "https://registry.example.com:8443",
-            &["*.wild.example.com", "san.example.com"],
-            &["Extra.Example.Com"],
-        )?;
-        for name in [
             "registry.example.com",
             "one.wild.example.com",
             "san.example.com",
             "extra.example.com",
         ] {
-            assert_eq!(check(&guard, name, None)?, Ok(()), "{name}");
-            let origin = format!("https://{name}:9000");
-            assert_eq!(check(&guard, "localhost", Some(&origin))?, Ok(()), "{name}");
+            assert_eq!(check(host, None)?, Ok(()), "{host}");
         }
-        for name in ["wild.example.com", "a.b.wild.example.com"] {
-            assert!(check(&guard, name, None)?.is_err(), "{name}");
+        for host in [
+            "other.example.com",
+            "a.b.wild.example.com",
+            "azurecr.io",
+            "example.azurecr.io.example.com",
+            "localhost.example.com",
+            "user@localhost",
+        ] {
+            assert_eq!(check(host, None)?, Err(Refusal::Host), "{host}");
         }
         Ok(())
     }
 
     #[test]
-    fn origin_must_be_this_server_or_a_configured_name() -> Result<(), AppError> {
-        let guard = guard("https://127.0.0.1:9443", &["localhost", "192.0.2.10"], &[])?;
+    fn trusts_only_own_external_and_listed_origins() -> Result<(), AppError> {
         for (host, origin) in [
             ("localhost:49152", "https://localhost:49152"),
             ("localhost", "https://localhost"),
             ("localhost:443", "https://localhost"),
             ("[::1]:10060", "https://[::1]:10060"),
-            ("azcrate:10060", "https://127.0.0.1:9443"),
+            ("127.0.0.1:10060", "https://registry.example.com:8443"),
+            ("127.0.0.1:10060", "http://localhost:8080"),
         ] {
-            assert_eq!(check(&guard, host, Some(origin))?, Ok(()), "{origin}");
+            assert_eq!(check(host, Some(origin))?, Ok(()), "{host} {origin}");
         }
+        // Names the listener answers to are not trusted pages by themselves.
         for origin in [
             "null",
             "",
-            "file://",
-            "https://example.com",
+            "https://other.example.com",
+            "https://san.example.com",
+            "https://one.wild.example.com",
+            "https://extra.example.com",
             "https://192.0.2.10",
-            "https://azcrate:10060",
+            "https://registry.example.com",
             "https://example.azurecr.io",
+            "https://azcrate:10060",
             "http://localhost:10060",
-            "https://localhost:3000",
-            "https://localhost:10060/path",
+            "http://localhost:8081",
+            "https://localhost:8080",
         ] {
-            assert!(
-                matches!(
-                    check(&guard, "localhost:10060", Some(origin))?,
-                    Err(Refusal::OriginNotAllowed(_))
-                ),
+            assert_eq!(
+                check("localhost:10060", Some(origin))?,
+                Err(Refusal::Origin),
                 "{origin}"
             );
         }
-        Ok(())
-    }
-
-    #[test]
-    fn allow_host_can_trust_web_pages_on_localhost() -> Result<(), AppError> {
-        let guard = guard("https://127.0.0.1:10060", &[], &["localhost"])?;
-        assert_eq!(
-            check(&guard, "127.0.0.1:10060", Some("http://localhost:3000"))?,
-            Ok(())
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn allow_host_rejects_anything_but_a_plain_name() -> Result<(), AppError> {
-        for raw in [
-            "",
-            "https://example.com",
-            "example.com:443",
-            "*.example.com",
-            "a/b",
-        ] {
-            let origin = Origin::parse("https://127.0.0.1")?;
-            assert!(
-                RequestGuard::new("https", origin, &[], &[raw.to_owned()]).is_err(),
-                "{raw}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn uri_authority_and_host_must_agree() -> Result<(), AppError> {
-        let guard = guard("https://127.0.0.1:10060", &[], &[])?;
-        let request = |uri: &str, host: Option<&str>| {
-            let mut builder = Request::builder().uri(uri);
-            if let Some(host) = host {
-                builder = builder.header(header::HOST, host);
-            }
-            Ok::<_, AppError>(guard.check(&builder.body(())?))
-        };
-        assert_eq!(request("https://localhost:10060/v2/", None)?, Ok(()));
-        assert_eq!(
-            request("https://localhost:10060/v2/", Some("localhost:10060"))?,
-            Ok(())
-        );
-        assert_eq!(
-            request("https://example.com/v2/", Some("localhost"))?,
-            Err(Refusal::InvalidHost)
-        );
-        assert_eq!(
-            request("https://example.com/v2/", None)?,
-            Err(Refusal::HostNotAllowed("example.com".to_owned()))
-        );
-        assert_eq!(request("/v2/", None)?, Err(Refusal::InvalidHost));
         Ok(())
     }
 }

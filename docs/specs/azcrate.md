@@ -28,13 +28,20 @@ Azcrate uses the next unassigned 10-port block in the Azuniverse port registry (
 
 All tests bind ephemeral port `0`. Data and admin listeners are always distinct.
 
-### 3.1 Host and Origin on the data listener
+### 3.1 Host and Origin
 
-Every request is checked before authentication, fault injection and forwarding, with authentication on or off:
+The rules are shared by the emulator family and come from `azuniverse-runtime` (`DataHosts`, `PageOrigin` and `AdminAccess`). Azcrate has no parser of its own.
 
-- **Host** (or HTTP/2 `:authority`; when both are present they must name the same host): exactly one, well-formed, on any port. Accepted: `localhost`, `*.localhost`, IP addresses, single-label names, `*.internal`, `*.local`, `*.invalid`, `*.test`, `*.azurecr.io`, the hosts of `--external-origin` and `--tls-host` (a `*.` certificate name covers one label), and `--allow-host` / `AZCRATE_ALLOW_HOST`. Others get `403`; missing, repeated or malformed values get `400`.
-- **Origin**: usually absent. When present it must be the request's own scheme, host and port, the configured external origin, or a host named by `--allow-host`, `--tls-host` or `--external-origin`. IP addresses and `localhost` in the last two do not count here, because unrelated web pages can share them; `--allow-host` accepts them explicitly. Everything else, including `null`, gets `403`.
-- Refusals use the OCI error envelope with code `DENIED`, name the setting, carry no CORS headers and are never forwarded. This includes `OPTIONS`.
+**Registry listener.** Checked before authentication, fault injection and forwarding, with authentication on or off:
+
+- **Host** (or HTTP/2 `:authority`; when both are present they must agree): exactly one, well-formed, on any port. Accepted: IP addresses, single-label names, `*.localhost`, `*.internal`, `*.local`, `*.invalid`, `*.test`, `*.azurecr.io` (one label), the host of `--external-origin`, `--tls-host`, the DNS names in a supplied certificate, and `--allow-host` / `AZCRATE_ALLOW_HOST`.
+- **Origin**: usually absent. When present it must be the request's own scheme, host and port, the external origin, or an exact origin from `--allow-origin` / `AZCRATE_ALLOW_ORIGIN`. Names the listener answers to are not trusted as web pages. `null` is always refused.
+- On `/v2/` Azcrate passes on the upstream's CORS headers. It adds none, so an accepted page can read replies only if the upstream allows it.
+- Refusals are `403` in the OCI error envelope with code `DENIED`. They name the setting, carry no CORS headers and are never forwarded. This includes `OPTIONS`.
+
+**Admin listener.** On loopback it answers loopback names and addresses. On any other address it also answers IP addresses, single-label names and private suffixes. `--allow-admin-host` / `AZCRATE_ALLOW_ADMIN_HOST` adds names. `Origin`, when present, must match the address. `/healthz` and `/readyz` answer any name when there is no `Origin`. Refusals are `403` JSON with `error` set to `forbidden`.
+
+`--bind` applies to both listeners. Neither check is authentication.
 
 ## 4. Protocol contracts
 

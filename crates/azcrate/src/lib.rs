@@ -31,7 +31,8 @@ use azuniverse_clock::{Clock, SystemClock, TestClock};
 use azuniverse_faults::Faults;
 use azuniverse_runtime::exec::{spawn, spawn_blocking};
 use azuniverse_runtime::{
-    Admin, HealthRegistry, HealthStatus, Readiness, Shutdown, bind_admin, serve_admin, serve_arty,
+    Admin, AdminAccess, AllowedHost, HealthRegistry, HealthStatus, Readiness, Shutdown, WebOrigin,
+    bind_admin, serve_admin, serve_arty,
 };
 use azuniverse_tls::Settings as TlsSettings;
 use ohno::{AppError, IntoAppError as _};
@@ -71,8 +72,12 @@ pub struct ServerOptions {
     pub tls: Option<TlsSettings>,
     /// Extra SAN hostnames added when generating a local CA leaf certificate.
     pub tls_hosts: Vec<String>,
-    /// Extra host names or IP addresses trusted in `Host` and `Origin` on the data listener.
-    pub allow_hosts: Vec<String>,
+    /// Extra host names the data listener answers to.
+    pub allow_hosts: Vec<AllowedHost>,
+    /// Exact origins of web pages that may call the data listener.
+    pub allow_origins: Vec<WebOrigin>,
+    /// Who may call the admin listener.
+    pub admin_access: AdminAccess,
     /// Pass requests that remove stored content on to `registry_origin` (off by default).
     pub allow_upstream_deletes: bool,
     /// Optional TOML seed file applied before marking `/readyz` ready.
@@ -108,6 +113,8 @@ impl ServerOptions {
             tls: None,
             tls_hosts: Vec::new(),
             allow_hosts: Vec::new(),
+            allow_origins: Vec::new(),
+            admin_access: AdminAccess::new(),
             allow_upstream_deletes: false,
             seed_file: None,
             access: AccessPolicy::Anonymous,
@@ -225,9 +232,12 @@ pub async fn start_server(
     };
     let guard = RequestGuard::new(
         scheme,
-        external_origin.clone(),
-        &options.tls_hosts,
-        &options.allow_hosts,
+        &external_origin,
+        tls_bundle
+            .as_ref()
+            .map_or(options.tls_hosts.as_slice(), |tls| tls.names.as_slice()),
+        options.allow_hosts,
+        options.allow_origins,
     )?;
 
     let metrics = Arc::new(RegistryMetrics::new());
@@ -308,6 +318,7 @@ pub async fn start_server(
         Arc::clone(&metrics),
     );
     let admin = Admin::new("azcrate", env!("CARGO_PKG_VERSION"))
+        .with_access(options.admin_access)
         .with_readiness(readiness.clone())
         .with_health(health_registry)
         .with_clock(Arc::clone(&options.clock))

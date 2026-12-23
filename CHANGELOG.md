@@ -4,19 +4,40 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-23
+
+Upgrade if you run Azcrate 0.1.2 or earlier. This release keeps other websites away from a local Azcrate, and keeps deletes away from the registry behind it unless you allow them.
+
+### What may break
+
+| If you | You now get | Do this |
+| --- | --- | --- |
+| Delete images through Azcrate, also with the Delete button in the Azuniverse Registry Explorer | `405` | Add `--allow-upstream-deletes`. This applies to every registry, including a local container. |
+| Reach the registry by a DNS name of your own, such as `registry.example.com`, `azcrate.my-namespace` in Kubernetes or `azcrate.my-network` in Docker, or by a longer Azure name such as `example.eastus.data.azurecr.io` | `403` | Add `--allow-host NAME` |
+| Use a registry web page on another address, such as `http://localhost:8080` | `403` | Add `--allow-origin http://localhost:8080`. The upstream registry must also send CORS headers, or the browser hides the replies. |
+| Call the admin listener by a name other than `localhost`, for example `host.docker.internal` from a container while Azcrate runs outside containers | `403` | Add `--allow-admin-host NAME` |
+| Build on the `azcrate` library | A compile error | Set the new `ServerOptions` fields, or start from `ServerOptions::ephemeral_http` |
+
+Each flag has an environment variable: `AZCRATE_ALLOW_UPSTREAM_DELETES=true`, and `AZCRATE_ALLOW_HOST`, `AZCRATE_ALLOW_ORIGIN` and `AZCRATE_ALLOW_ADMIN_HOST` with comma-separated values. The refusal names the flag.
+
+These need no change: `localhost`, IP addresses, names without a dot such as the Compose service name `azcrate`, names ending in `.localhost`, `.internal`, `.local`, `.invalid` or `.test`, registry names with one part before `.azurecr.io` such as `example.azurecr.io`, and names in `--external-origin`, `--tls-host` or your own certificate. Docker, Podman, containerd, ORAS, Helm, crane and the Azure SDKs work as before. So do pushes, moving a tag and cancelling an upload.
+
 ### Security
 
-- **The registry listener refuses requests from other websites.** It checks the `Host` and `Origin` headers before authentication and before anything is sent to the upstream registry. Everyone who runs Azcrate 0.1.2 or earlier should upgrade.
-- **Deletes are no longer passed on to the upstream registry by default.** This protects a shared or real registry from a delete that was meant for a local copy. It applies with authentication on or off.
+- **Both listeners refuse requests from other websites.** They check `Host` and `Origin` before authentication, before anything is sent to the upstream registry, and before any admin route. The rules are the ones all emulators in the family share.
+- **Deletes are not passed on to the upstream registry by default.** Azcrate can't tell a throwaway registry from a real one, and a delete can't be undone. `azcrate up` prints a serve command that includes `--allow-upstream-deletes`, because it just created that registry for you.
+- Headers that ask a server to treat a request as another method are never passed on.
+- The README now says what other machines can reach when you use `--bind 0.0.0.0`.
 
-### Upgrade notes
+### Fixed
 
-- **Changed default:** deleting a manifest, tag or blob now gets `405 UNSUPPORTED` unless you start Azcrate with `--allow-upstream-deletes` or set `AZCRATE_ALLOW_UPSTREAM_DELETES=true`. This applies to every registry, including a local container: Azcrate can't tell a throwaway registry from a real one, and a delete can't be undone. `azcrate up` now prints a serve command that includes the flag. The Delete button in the Azuniverse Registry Explorer follows the same rule. Pushes, moving a tag and cancelling an upload work as before.
-- These work without any setting: `localhost`, any IP address, names without a dot (container and Compose service names), names ending in `.localhost`, `.internal`, `.local`, `.invalid` or `.test` (including `host.docker.internal` and `host.containers.internal`), `*.azurecr.io`, and the names in `--external-origin` and `--tls-host`.
-- Any other host name now gets `403 DENIED`. If you reach Azcrate through one, start it with `--allow-host <name>` (repeatable) or set `AZCRATE_ALLOW_HOST` (comma-separated). This includes names that are only in your own `--tls-cert` or `--tls-pfx` certificate.
-- A web page on another address, such as a registry browser on `http://localhost:8080`, also gets `403 DENIED`. Add its host name with `--allow-host localhost`. Docker, Podman, ORAS, Helm, crane and the Azure SDKs are not affected.
-- A missing, repeated or malformed `Host` gets `400 DENIED`.
-- Library users: `ServerOptions` has new `allow_hosts` and `allow_upstream_deletes` fields.
+- **The arm64 container image starts.** The 0.1.2 image stopped at once on arm64, because the program needed a newer glibc than the image has. The amd64 image was not affected. Both are now started and checked before a release is published.
+- The Linux downloads also run on older systems, such as Ubuntu 22.04.
+- `azcrate up` printed the old port when the container engine gave a restarted backend a new one.
+
+### Changed
+
+- Updated to Azuniverse `0.3.4`.
 
 ## [0.1.2] - 2026-12-18
 

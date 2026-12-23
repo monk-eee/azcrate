@@ -290,6 +290,9 @@ jobs:
           expect 403 --cacert "${CA}" -H 'Host: other.example.com' "${CATALOG}"
           expect 403 --cacert "${CA}" -H 'Origin: https://other.example.com' "${CATALOG}"
           expect 200 --cacert "${CA}" -H "Origin: https://${TLS}" "${CATALOG}"
+          expect 200 http://127.0.0.1:10061/status
+          expect 403 -H 'Host: other.example.com' http://127.0.0.1:10061/status
+          expect 403 -H 'Origin: https://other.example.com' http://127.0.0.1:10061/requests
 
           echo '--- Podman push, pull and delete'
           mkdir -p "${W}/certs" "${W}/img"
@@ -363,6 +366,13 @@ jobs:
           expect 202 -X DELETE -H 'x-azuniverse-ui: 1' "${EXPLORE}/v2/${REPO}/podman/manifests/${DIGEST}"
 
           echo '--- Compose service name'
+          cat > "${W}/img/admin.sh" <<'SCRIPT'
+          exec 3<>/dev/tcp/images/10061
+          printf 'GET /status HTTP/1.1\r\nHost: images:10061\r\nConnection: close\r\n\r\n' >&3
+          read -r reply <&3
+          echo "admin by service name: ${reply}"
+          [[ "${reply}" == *' 200 '* ]]
+          SCRIPT
           cat > "${W}/compose.yaml" <<EOF
           services:
             distribution:
@@ -380,7 +390,7 @@ jobs:
             client:
               image: ubuntu:24.04
               volumes: ["${CRANE}:/crane:ro", "${W}/img:/img:ro"]
-              command: sh -ec "tar -C /img -cf /tmp/l.tar hello.txt && /crane append --insecure -f /tmp/l.tar -t azcrate:10060/demo/app:1 && /crane catalog --insecure images:10060 | grep -Fx demo/app"
+              command: sh -ec "tar -C /img -cf /tmp/l.tar hello.txt && /crane append --insecure -f /tmp/l.tar -t azcrate:10060/demo/app:1 && /crane catalog --insecure images:10060 | grep -Fx demo/app && bash /img/admin.sh"
               depends_on:
                 azcrate: {condition: service_healthy}
           EOF

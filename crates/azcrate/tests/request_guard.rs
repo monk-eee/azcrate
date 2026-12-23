@@ -1,4 +1,4 @@
-//! The registry listener refuses other websites before anything reaches the upstream.
+//! Both listeners refuse other websites: nothing reaches the upstream or the admin state.
 
 mod common;
 
@@ -6,19 +6,28 @@ use azcrate::access::{AccessPolicy, BasicCredential};
 use azcrate::{RunningServer, ServerOptions, start_server};
 use azcrate_oci::access::RegistryRole;
 use azcrate_oci::oci::sha256_digest;
-use azuniverse_runtime::Shutdown;
+use azuniverse_clock::TestClock;
+use azuniverse_faults::{Faults, RuleSpec};
 use azuniverse_runtime::boot::{BootOptions, block_on_with};
 use azuniverse_runtime::exec::spawn_blocking;
+use azuniverse_runtime::{AdminAccess, Shutdown};
+use azuniverse_tls::{LocalCa, Settings};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http::{Request, StatusCode};
 use http_body_util::{BodyExt as _, Empty};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use ohno::AppError;
+use rustls::RootCertStore;
+use rustls::pki_types::pem::PemObject as _;
+use rustls::pki_types::{CertificateDer, ServerName};
 use serde_json::Value;
 use std::io::{BufRead as _, BufReader};
+use std::net::SocketAddr;
 use std::process::{Child, Command, Stdio};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use std::sync::Arc;
+use std::time::SystemTime;
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
 const DIGEST: &str = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
@@ -45,7 +54,21 @@ async fn send(
     path: &str,
     headers: &[&str],
 ) -> Result<Reply, AppError> {
-    let mut stream = TcpStream::connect(server.data_addr).await?;
+    exchange(
+        TcpStream::connect(server.data_addr).await?,
+        method,
+        path,
+        headers,
+    )
+    .await
+}
+
+async fn exchange(
+    mut stream: impl AsyncRead + AsyncWrite + Unpin,
+    method: &str,
+    path: &str,
+    headers: &[&str],
+) -> Result<Reply, AppError> {
     let mut request = format!("{method} {path} HTTP/1.1\r\n");
     for line in headers {
         request.push_str(line);
@@ -70,8 +93,8 @@ async fn send(
     })
 }
 
-fn assert_refused(reply: &Reply, status: u16, mention: &str, case: &str) -> Result<(), AppError> {
-    assert_eq!(reply.status, status, "{case}: {}", reply.body);
+fn assert_refused(reply: &Reply, mention: &str, case: &str) -> Result<(), AppError> {
+    assert_eq!(reply.status, 403, "{case}: {}", reply.body);
     let body: Value = serde_json::from_str(&reply.body)?;
     assert_eq!(body["errors"][0]["code"], "DENIED", "{case}");
     let message = body["errors"][0]["message"].as_str().unwrap_or_default();
@@ -118,29 +141,23 @@ fn other_websites_are_refused_and_never_reach_the_upstream() -> Result<(), AppEr
         let _ = backend.take_requests();
 
         for (method, path) in every_operation() {
-            for (headers, status, mention) in [
-                (
-                    vec!["Host: registry.example.com"],
-                    403,
-                    "--allow-host registry.example.com",
-                ),
+            for (headers, mention) in [
+                (vec!["Host: registry.example.com"], "--allow-host"),
                 (
                     vec![host.as_str(), "Origin: https://example.com"],
-                    403,
-                    "AZCRATE_ALLOW_HOST=example.com",
+                    "--allow-origin",
                 ),
-                (vec![host.as_str(), "Origin: null"], 403, "origin"),
-                (vec![], 400, "Host"),
+                (vec![host.as_str(), "Origin: null"], "--allow-origin"),
+                (vec![], "--allow-host"),
                 (
                     vec![host.as_str(), "Host: registry.example.com"],
-                    400,
-                    "Host",
+                    "--allow-host",
                 ),
-                (vec!["Host: user@localhost"], 400, "Host"),
+                (vec!["Host: user@localhost"], "--allow-host"),
             ] {
                 let case = format!("{method} {path} {headers:?}");
                 let reply = send(&server, method, &path, &headers).await?;
-                assert_refused(&reply, status, mention, &case)?;
+                assert_refused(&reply, mention, &case)?;
                 assert_eq!(backend.take_requests(), Vec::<String>::new(), "{case}");
             }
         }
@@ -156,7 +173,8 @@ fn registry_clients_and_own_pages_are_served() -> Result<(), AppError> {
     block_on_with(&BootOptions::new("guard-allowed"), |_| async {
         let backend = common::MockOciBackend::start().await?;
         let mut options = ServerOptions::ephemeral_http(backend.origin.clone());
-        options.allow_hosts = vec!["registry.example.com".to_owned()];
+        options.allow_hosts = vec!["registry.example.com".parse()?];
+        options.allow_origins = vec!["http://localhost:8080".parse()?];
         let server = start_server(options, Shutdown::new()).await?;
         let port = server.data_addr.port();
         let _ = backend.take_requests();
@@ -174,7 +192,7 @@ fn registry_clients_and_own_pages_are_served() -> Result<(), AppError> {
             ],
             vec![
                 format!("Host: 127.0.0.1:{port}"),
-                "Origin: https://registry.example.com".to_owned(),
+                "Origin: http://localhost:8080".to_owned(),
             ],
         ] {
             let lines: Vec<&str> = headers.iter().map(String::as_str).collect();
@@ -261,17 +279,14 @@ fn valid_credentials_do_not_bypass_the_rule() -> Result<(), AppError> {
         let path = format!("/v2/demo/app/manifests/{}", sha256_digest(b"{}"));
 
         for (headers, mention) in [
-            (
-                vec!["Host: registry.example.com", &auth],
-                "registry.example.com",
-            ),
+            (vec!["Host: registry.example.com", &auth], "--allow-host"),
             (
                 vec![&host, &auth, "Origin: https://example.com"],
-                "example.com",
+                "--allow-origin",
             ),
         ] {
             let reply = send(&server, "DELETE", &path, &headers).await?;
-            assert_refused(&reply, 403, mention, "with credentials")?;
+            assert_refused(&reply, mention, "with credentials")?;
         }
         assert_eq!(backend.take_requests(), Vec::<String>::new());
 
@@ -287,17 +302,150 @@ fn valid_credentials_do_not_bypass_the_rule() -> Result<(), AppError> {
 }
 
 #[test]
-fn binary_reads_extra_names_from_flag_and_environment() -> Result<(), AppError> {
+fn names_in_the_users_own_certificate_are_answered() -> Result<(), AppError> {
+    block_on_with(&BootOptions::new("guard-certificate"), |_| async {
+        let backend = common::MockOciBackend::start().await?;
+        let dir = tempfile::TempDir::new()?;
+        let path = std::fs::canonicalize(dir.path())?;
+        let now = SystemTime::now();
+        let ca = LocalCa::load_or_create(&path, now)?;
+        let leaf = ca.issue_server(&["*.wild.example.com", "registry.example.com"], now)?;
+        let (cert, key) = (path.join("server.pem"), path.join("server.key"));
+        std::fs::write(&cert, leaf.certificate_pem())?;
+        std::fs::write(&key, leaf.private_key_pem().as_bytes())?;
+        let mut options = ServerOptions::ephemeral_http(backend.origin.clone());
+        options.tls = Some(Settings::Pem { cert, key });
+        let server = start_server(options, Shutdown::new()).await?;
+
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(
+            ca.certificate_pem().as_bytes(),
+        )?)?;
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        for (headers, status) in [
+            (vec!["Host: registry.example.com"], 200),
+            (vec!["Host: one.wild.example.com"], 200),
+            (vec!["Host: other.example.com"], 403),
+            // A certificate says what the server is called, not which pages to trust.
+            (
+                vec![
+                    "Host: localhost:10060",
+                    "Origin: https://registry.example.com",
+                ],
+                403,
+            ),
+        ] {
+            let tcp = TcpStream::connect(server.data_addr).await?;
+            let tls = connector
+                .connect(ServerName::try_from("localhost")?, tcp)
+                .await?;
+            let reply = exchange(tls, "GET", "/v2/_catalog", &headers).await?;
+            assert_eq!(reply.status, status, "{headers:?}: {}", reply.body);
+        }
+
+        server.stop().await;
+        backend.stop().await;
+        Ok::<(), AppError>(())
+    })?
+}
+
+#[test]
+fn other_websites_can_neither_read_nor_change_admin_state() -> Result<(), AppError> {
+    block_on_with(&BootOptions::new("guard-admin"), |_| async {
+        let backend = common::MockOciBackend::start().await?;
+        let clock = Arc::new(TestClock::frozen(SystemTime::UNIX_EPOCH));
+        let faults = Arc::new(Faults::new(0));
+        faults.add(RuleSpec {
+            status: Some(503),
+            ..RuleSpec::default()
+        })?;
+        let mut options = ServerOptions::ephemeral_http(backend.origin.clone());
+        options.clock = clock.clone();
+        options.test_clock = Some(clock.clone());
+        options.faults = Some(faults.clone());
+        options.admin_access = AdminAccess::new().allow_hosts(["admin.example.com".parse()?]);
+        let server = start_server(options, Shutdown::new()).await?;
+        let own = format!("Host: {}", server.admin_addr);
+        let admin = async |method: &str, path: &str, headers: &[&str]| {
+            let stream = TcpStream::connect(server.admin_addr).await?;
+            exchange(stream, method, path, headers).await
+        };
+
+        for (method, path) in [
+            ("GET", "/status"),
+            ("GET", "/metrics"),
+            ("GET", "/requests"),
+            ("GET", "/faults"),
+            ("GET", "/clock"),
+            ("DELETE", "/faults"),
+            ("DELETE", "/faults/1"),
+            ("POST", "/faults"),
+            ("POST", "/clock/advance"),
+            ("POST", "/clock/freeze"),
+            ("POST", "/clock/resume"),
+        ] {
+            for headers in [
+                vec!["Host: other.example.com"],
+                vec![own.as_str(), "Origin: https://other.example.com"],
+                vec![own.as_str(), "Origin: null"],
+            ] {
+                let reply = admin(method, path, &headers).await?;
+                assert_eq!(reply.status, 403, "{method} {path} {headers:?}");
+                let body: Value = serde_json::from_str(&reply.body)?;
+                assert_eq!(body["error"], "forbidden", "{method} {path}");
+            }
+        }
+        assert!(clock.is_frozen());
+        assert_eq!(faults.snapshot()?.rules.len(), 1);
+
+        for (method, path, host, status) in [
+            ("GET", "/readyz", "Host: other.example.com", 200),
+            ("GET", "/status", "Host: admin.example.com:10061", 200),
+            ("GET", "/requests", own.as_str(), 200),
+            ("POST", "/clock/resume", own.as_str(), 204),
+            ("DELETE", "/faults", own.as_str(), 204),
+        ] {
+            let reply = admin(method, path, &[host]).await?;
+            assert_eq!(reply.status, status, "{method} {path} {host}");
+        }
+        assert!(!clock.is_frozen());
+        assert!(faults.snapshot()?.rules.is_empty());
+
+        server.stop().await;
+        backend.stop().await;
+        Ok::<(), AppError>(())
+    })?
+}
+
+fn serve_command(registry: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_azcrate"));
+    command
+        .args(["serve", "--registry", registry])
+        .args(["--port", "0", "--admin-port", "0", "--in-memory"])
+        .args(["--allow-insecure-http", "--log-format", "json"])
+        .env_remove("AZUNIVERSE_ADMIN_URL")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    command
+}
+
+#[test]
+fn binary_reads_names_and_origins_from_flags_and_environment() -> Result<(), AppError> {
     block_on_with(&BootOptions::new("guard-cli"), |_| async {
         let backend = common::MockOciBackend::start().await?;
-        let child = Command::new(env!("CARGO_BIN_EXE_azcrate"))
-            .args(["serve", "--registry", &backend.origin.to_string()])
-            .args(["--port", "0", "--admin-port", "0", "--in-memory"])
-            .args(["--allow-insecure-http", "--log-format", "json"])
+        let child = serve_command(&backend.origin.to_string())
             .args(["--allow-host", "flag.example.com"])
+            .args(["--allow-admin-host", "flag.example.com"])
+            .args(["--allow-origin", "http://localhost:8080"])
             .env("AZCRATE_ALLOW_HOST", "one.example.com, two.example.com")
-            .env_remove("AZUNIVERSE_ADMIN_URL")
-            .stderr(Stdio::piped())
+            .env("AZCRATE_ALLOW_ADMIN_HOST", "two.example.com")
+            .env("AZCRATE_ALLOW_ORIGIN", "http://localhost:9090")
             .spawn()?;
         let mut child = KillOnDrop(child);
         let stderr = child
@@ -305,43 +453,69 @@ fn binary_reads_extra_names_from_flag_and_environment() -> Result<(), AppError> 
             .stderr
             .take()
             .ok_or_else(|| AppError::new("missing stderr"))?;
-        let (port, _keep_stderr_open) = spawn_blocking(move || {
+        let (line, _keep_stderr_open) = spawn_blocking(move || {
             let mut lines = BufReader::new(stderr).lines();
-            let port = lines
+            let line = lines
                 .by_ref()
                 .map_while(Result::ok)
-                .filter(|line| line.contains("azcrate facade listening"))
-                .find_map(|line| {
-                    let (_, rest) = line.split_once("http://127.0.0.1:")?;
-                    rest.split(|c: char| !c.is_ascii_digit())
-                        .next()?
-                        .parse::<u16>()
-                        .ok()
-                });
-            (port, lines)
+                .find(|line| line.contains("azcrate facade listening"));
+            (line, lines)
         })
         .await?;
-        let port = port.ok_or_else(|| AppError::new("azcrate did not report its port"))?;
+        let line = line.ok_or_else(|| AppError::new("azcrate did not start"))?;
+        let started: Value = serde_json::from_str(&line)?;
+        let address = |field: &str| {
+            let text = started["fields"][field].as_str().unwrap_or_default();
+            text.trim_start_matches("http://").parse::<SocketAddr>()
+        };
+        let (data, admin) = (address("data_url")?, address("admin_addr")?);
 
-        for (host, status) in [
-            ("flag.example.com", 200),
-            ("one.example.com", 200),
-            ("two.example.com", 200),
-            ("three.example.com", 403),
+        for (listener, path, headers, status) in [
+            (data, "/v2/", vec!["Host: flag.example.com"], 200),
+            (data, "/v2/", vec!["Host: one.example.com"], 200),
+            (data, "/v2/", vec!["Host: two.example.com"], 200),
+            (data, "/v2/", vec!["Host: three.example.com"], 403),
+            (
+                data,
+                "/v2/",
+                vec!["Host: localhost", "Origin: http://localhost:8080"],
+                200,
+            ),
+            (
+                data,
+                "/v2/",
+                vec!["Host: localhost", "Origin: http://localhost:9090"],
+                200,
+            ),
+            (
+                data,
+                "/v2/",
+                vec!["Host: localhost", "Origin: http://localhost:7070"],
+                403,
+            ),
+            (admin, "/status", vec!["Host: flag.example.com"], 200),
+            (admin, "/status", vec!["Host: two.example.com"], 200),
+            (admin, "/status", vec!["Host: one.example.com"], 403),
         ] {
-            let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
-            let request =
-                format!("GET /v2/_catalog HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
-            stream.write_all(request.as_bytes()).await?;
-            let mut raw = String::new();
-            stream.read_to_string(&mut raw).await?;
-            assert!(
-                raw.starts_with(&format!("HTTP/1.1 {status} ")),
-                "{host}: {raw}"
-            );
+            let stream = TcpStream::connect(listener).await?;
+            let reply = exchange(stream, "GET", path, &headers).await?;
+            assert_eq!(reply.status, status, "{path} {headers:?}");
+        }
+        drop(child);
+
+        for (name, value) in [
+            ("AZCRATE_ALLOW_HOST", "https://example.com"),
+            ("AZCRATE_ALLOW_ADMIN_HOST", "*.example.com"),
+            ("AZCRATE_ALLOW_ORIGIN", "null"),
+        ] {
+            let mut command = serve_command(&backend.origin.to_string());
+            command.env(name, value);
+            let output = spawn_blocking(move || command.output()).await??;
+            assert!(!output.status.success(), "{name}={value}");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains(name), "{error}");
         }
 
-        drop(child);
         backend.stop().await;
         Ok::<(), AppError>(())
     })?
