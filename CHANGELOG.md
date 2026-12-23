@@ -7,14 +7,16 @@ All notable changes to Azcrate are documented in this file.
 ### Security
 
 - **The registry listener refuses requests from other websites.** It checks the `Host` and `Origin` headers before authentication and before anything is sent to the upstream registry. Everyone who runs Azcrate 0.1.2 or earlier should upgrade.
+- **Deletes are no longer passed on to the upstream registry by default.** This protects a shared or real registry from a delete that was meant for a local copy. It applies with authentication on or off.
 
 ### Upgrade notes
 
+- **Changed default:** deleting a manifest, tag or blob now gets `405 UNSUPPORTED` unless you start Azcrate with `--allow-upstream-deletes` or set `AZCRATE_ALLOW_UPSTREAM_DELETES=true`. This applies to every registry, including a local container: Azcrate can't tell a throwaway registry from a real one, and a delete can't be undone. `azcrate up` now prints a serve command that includes the flag. The Delete button in the Azuniverse Registry Explorer follows the same rule. Pushes, moving a tag and cancelling an upload work as before.
 - These work without any setting: `localhost`, any IP address, names without a dot (container and Compose service names), names ending in `.localhost`, `.internal`, `.local`, `.invalid` or `.test` (including `host.docker.internal` and `host.containers.internal`), `*.azurecr.io`, and the names in `--external-origin` and `--tls-host`.
 - Any other host name now gets `403 DENIED`. If you reach Azcrate through one, start it with `--allow-host <name>` (repeatable) or set `AZCRATE_ALLOW_HOST` (comma-separated). This includes names that are only in your own `--tls-cert` or `--tls-pfx` certificate.
 - A web page on another address, such as a registry browser on `http://localhost:8080`, also gets `403 DENIED`. Add its host name with `--allow-host localhost`. Docker, Podman, ORAS, Helm, crane and the Azure SDKs are not affected.
 - A missing, repeated or malformed `Host` gets `400 DENIED`.
-- Library users: `ServerOptions` has a new `allow_hosts` field.
+- Library users: `ServerOptions` has new `allow_hosts` and `allow_upstream_deletes` fields.
 
 ## [0.1.2] - 2026-12-18
 

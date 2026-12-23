@@ -73,6 +73,8 @@ pub struct ServerOptions {
     pub tls_hosts: Vec<String>,
     /// Extra host names or IP addresses trusted in `Host` and `Origin` on the data listener.
     pub allow_hosts: Vec<String>,
+    /// Pass requests that remove stored content on to `registry_origin` (off by default).
+    pub allow_upstream_deletes: bool,
     /// Optional TOML seed file applied before marking `/readyz` ready.
     pub seed_file: Option<PathBuf>,
     /// Optional access policy (`AccessPolicy::Anonymous` by default).
@@ -106,6 +108,7 @@ impl ServerOptions {
             tls: None,
             tls_hosts: Vec::new(),
             allow_hosts: Vec::new(),
+            allow_upstream_deletes: false,
             seed_file: None,
             access: AccessPolicy::Anonymous,
             faults: None,
@@ -316,6 +319,7 @@ pub async fn start_server(
         upstream: upstream.clone(),
         external_origin: external_origin.clone(),
         guard,
+        allow_upstream_deletes: options.allow_upstream_deletes,
         access: options.access,
         faults: options.faults,
         clock: Arc::clone(&options.clock),

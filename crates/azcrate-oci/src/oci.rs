@@ -357,14 +357,24 @@ pub fn is_hop_by_hop(name: &HeaderName, connection_tokens: &[String]) -> bool {
 ///
 /// Strips hop-by-hop headers, `host` (Hyper sets the upstream `Host`), and client
 /// credentials (`authorization`, `cookie`) so Azcrate never forwards client tokens to
-/// unrelated origins or an anonymous local backend.
+/// unrelated origins or an anonymous local backend. Also strips headers that ask a
+/// server to treat the request as another method, which would hide a delete.
 #[must_use]
 pub fn should_strip_upstream_request_header(
     name: &HeaderName,
     connection_tokens: &[String],
 ) -> bool {
     let lower = name.as_str();
-    is_hop_by_hop(name, connection_tokens) || matches!(lower, "host" | "authorization" | "cookie")
+    is_hop_by_hop(name, connection_tokens)
+        || matches!(
+            lower,
+            "host"
+                | "authorization"
+                | "cookie"
+                | "x-http-method-override"
+                | "x-http-method"
+                | "x-method-override"
+        )
 }
 
 /// Standard OCI Distribution / ACR JSON error entry.
@@ -650,6 +660,16 @@ mod tests {
             &http::header::COOKIE,
             &tokens
         ));
+        for name in [
+            "x-http-method-override",
+            "x-http-method",
+            "x-method-override",
+        ] {
+            assert!(
+                should_strip_upstream_request_header(&HeaderName::from_static(name), &tokens),
+                "{name}"
+            );
+        }
         assert!(!should_strip_upstream_request_header(
             &http::header::RANGE,
             &tokens

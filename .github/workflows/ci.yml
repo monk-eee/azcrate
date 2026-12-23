@@ -243,6 +243,8 @@ jobs:
           cleanup() {
             for pid in "${PIDS[@]}"; do kill "${pid}" 2>/dev/null || true; done
             docker rm -f ci-mirror >/dev/null 2>&1 || true
+            "${BIN}" down --location "${W}/up" --clean >/dev/null 2>&1 || true
+            docker rm -f ci-port >/dev/null 2>&1 || true
             docker compose -p azcrate-ci down -v >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
@@ -270,10 +272,10 @@ jobs:
           PIDS+=("$!")
           wait_for http://127.0.0.1:10010/healthz
 
-          AZCRATE_ALLOW_HOST=registry.example.com serve clients-https 10060 10061 \
+          AZCRATE_ALLOW_UPSTREAM_DELETES=true AZCRATE_ALLOW_HOST=registry.example.com serve clients-https 10060 10061 \
             --registry http://127.0.0.1:5000 --location "${W}/data" --tls-host example.azurecr.io
           AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010 serve clients-http 10062 10063 \
-            --registry http://127.0.0.1:5000 --in-memory --allow-insecure-http
+            --registry http://127.0.0.1:5000 --in-memory --allow-insecure-http --allow-upstream-deletes
           CA="${W}/data/azcrate-ca.pem"
           TLS=127.0.0.1:10060
           HTTP=127.0.0.1:10062
@@ -333,6 +335,30 @@ jobs:
           wait_for http://127.0.0.1:5002/v2/
           serve clients-mirror 10064 10065 --registry http://127.0.0.1:5002 --in-memory --allow-insecure-http
           docker pull -q "127.0.0.1:10064/${REPO}/podman@${DIGEST}"
+
+          echo '--- Deletes stay away from the upstream by default'
+          serve clients-default 10066 10067 --registry http://127.0.0.1:5000 --in-memory --allow-insecure-http
+          expect 405 -X DELETE "http://127.0.0.1:10066/v2/${REPO}/podman/manifests/${DIGEST}"
+          grep -F -- '--allow-upstream-deletes' "${W}/reply"
+          if "${CRANE}" delete "127.0.0.1:10066/${REPO}/podman@${DIGEST}"; then echo "delete was not refused"; exit 1; fi
+          "${CRANE}" manifest "127.0.0.1:5000/${REPO}/podman@${DIGEST}" >/dev/null
+
+          echo '--- azcrate up prints a working serve command, also after its port changed'
+          up() { "${BIN}" up --engine docker --location "${W}/up"; }
+          up | tee "${W}/up.txt"
+          OLD="$(grep -oE -m1 'origin=http://127\.0\.0\.1:[0-9]+' "${W}/up.txt" | grep -oE '[0-9]+$')"
+          NAME="$(grep -oE -m1 'azcrate-reg-[0-9a-f]+' "${W}/up.txt")"
+          docker stop "${NAME}" >/dev/null
+          docker run -d --name ci-port -p "127.0.0.1:${OLD}:5000" "${REGISTRY_IMAGE}" >/dev/null
+          up | tee "${W}/up.txt"
+          NEW="$(docker port "${NAME}" 5000/tcp | grep -oE -m1 '[0-9]+$')"
+          test "${NEW}" != "${OLD}"
+          grep -F "origin=http://127.0.0.1:${NEW} " "${W}/up.txt" >/dev/null
+          wait_for "http://127.0.0.1:${NEW}/v2/"
+          eval "SERVE=($(grep -o -- '--registry.*' "${W}/up.txt"))"
+          serve clients-up 10068 10069 "${SERVE[@]}" --allow-insecure-http
+          "${CRANE}" copy "${HTTP}/${REPO}/podman:1" 127.0.0.1:10068/demo/up:1
+          "${CRANE}" delete "127.0.0.1:10068/demo/up@${DIGEST}"
 
           expect 202 -X DELETE -H 'x-azuniverse-ui: 1' "${EXPLORE}/v2/${REPO}/podman/manifests/${DIGEST}"
 

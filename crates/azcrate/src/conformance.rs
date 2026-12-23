@@ -58,6 +58,11 @@ pub fn render(format: ConformanceFormat) -> String {
                 status: "supported",
             },
             Capability {
+                area: "OCI content deletion",
+                contract: "DELETE manifests, tags and blobs with --allow-upstream-deletes; otherwise 405 and never forwarded",
+                status: "supported",
+            },
+            Capability {
                 area: "Streaming transport",
                 contract: "Zero full-layer buffering between Axum and Hyper; 256 MiB layer transfer stays below 64 MiB RSS delta",
                 status: "supported",

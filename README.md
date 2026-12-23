@@ -43,6 +43,7 @@ cargo install azcrate --locked
 
 # Option A: managed Distribution 3.0.0 backend + Azcrate facade (Probes Podman then Docker)
 azcrate up --engine auto --location ./data
+# Then run the `azcrate serve` command that it prints.
 # Stop and optionally wipe state:
 # azcrate down --location ./data --clean
 ```
@@ -83,6 +84,12 @@ For any other name, start Azcrate with `--allow-host registry.example.com`. Repe
 `--tls-host` does more than name the certificate: Azcrate also answers to those names and trusts web pages on them. A wildcard such as `*.registry.example.com` covers every name directly under it, so only use one for a domain you control, never a broad one such as `*.com`.
 
 Requests with an `Origin` header come from web pages. Azcrate accepts them from its own address and from names you configured. To use a registry browser on `http://localhost:8080`, add `--allow-host localhost`; every web page on `localhost` can then use the registry. Registry clients and the Azure SDKs do not send `Origin`.
+
+### Deletes
+
+Azcrate keeps no content of its own: everything lives in the registry you name with `--registry`. By default it does not pass deletes on to that registry, so a delete against Azcrate cannot remove content from a shared or real one. Azcrate cannot tell a throwaway registry from a real one, and a delete cannot be undone. Clients get `405 UNSUPPORTED` with this reason and the setting to use.
+
+If the registry is yours to change, start Azcrate with `--allow-upstream-deletes` or set `AZCRATE_ALLOW_UPSTREAM_DELETES=true`. `azcrate up` prints a serve command that includes the flag, because it just created that registry for you. Pushes always go through, including one that moves a tag.
 
 ## Interoperability with Azuniverse
 

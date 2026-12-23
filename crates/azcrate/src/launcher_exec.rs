@@ -119,8 +119,14 @@ pub fn start_owned(
             .ok_or_else(|| LauncherError::NoReachableEngine(existing.engine.binary().to_owned()))?;
         if let Ok(labels) = inspect_container_labels(existing.engine, &existing.container_id) {
             verify_owned_container(&existing, existing.engine, &active_ctx, &labels)?;
-            let _ = run_engine_cmd(existing.engine, &["start", &existing.container_id]);
-            return Ok(existing);
+            run_engine_cmd(existing.engine, &["start", &existing.container_id])?;
+            // The engine may map a different host port each time the container starts.
+            let updated = OwnedState {
+                registry_port: mapped_port(existing.engine, &existing.container_id)?,
+                ..existing
+            };
+            write_state(&state_path, &updated)?;
+            return Ok(updated);
         }
         // Container was previously stopped/removed without --clean; verify volume ownership
         // before launching a new container attached to the retained persistent volume.
@@ -140,12 +146,7 @@ pub fn start_owned(
         let cid = run_engine_cmd(existing.engine, &run_refs)?
             .trim()
             .to_owned();
-        let port_out = run_engine_cmd(existing.engine, &["port", &cid, "5000/tcp"])?;
-        let registry_port =
-            parse_mapped_port(&port_out).ok_or_else(|| LauncherError::CommandFailed {
-                engine: existing.engine,
-                detail: format!("could not parse mapped registry port from '{port_out}'"),
-            })?;
+        let registry_port = mapped_port(existing.engine, &cid)?;
         let updated = OwnedState {
             container_id: cid,
             registry_port,
@@ -184,12 +185,7 @@ pub fn start_owned(
         }
     };
 
-    let port_out = run_engine_cmd(selected.kind, &["port", &cid, "5000/tcp"])?;
-    let registry_port =
-        parse_mapped_port(&port_out).ok_or_else(|| LauncherError::CommandFailed {
-            engine: selected.kind,
-            detail: format!("could not parse mapped registry port from '{port_out}'"),
-        })?;
+    let registry_port = mapped_port(selected.kind, &cid)?;
 
     let state = OwnedState {
         schema_version: STATE_SCHEMA_VERSION,
@@ -311,6 +307,15 @@ fn run_engine_cmd(engine: EngineKind, args: &[&str]) -> Result<String, LauncherE
         });
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Asks the engine which host port currently leads to the backend.
+fn mapped_port(engine: EngineKind, container_id: &str) -> Result<u16, LauncherError> {
+    let output = run_engine_cmd(engine, &["port", container_id, "5000/tcp"])?;
+    parse_mapped_port(&output).ok_or_else(|| LauncherError::CommandFailed {
+        engine,
+        detail: format!("could not parse mapped registry port from '{output}'"),
+    })
 }
 
 fn parse_mapped_port(output: &str) -> Option<u16> {

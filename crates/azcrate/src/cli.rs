@@ -5,6 +5,7 @@ use crate::conformance;
 use crate::host_reg;
 use crate::launcher_exec::{start_owned, stop_owned};
 use crate::oci_client::OciClient;
+use crate::registry::ALLOW_UPSTREAM_DELETES_ENV;
 use crate::request_guard::ALLOW_HOST_ENV;
 use crate::seed_runner::apply_seed_file;
 use crate::upstream::DEFAULT_HEADER_TIMEOUT;
@@ -120,6 +121,10 @@ struct ServeCmd {
     /// `AZCRATE_ALLOW_HOST`, comma-separated). Local and private names need no setting.
     #[arg(long = "allow-host", value_name = "HOST")]
     allow_hosts: Vec<String>,
+    /// Pass deletes on to the upstream registry (also `AZCRATE_ALLOW_UPSTREAM_DELETES=true`).
+    /// Deletes can't be undone, so only use this for a registry that is yours to change.
+    #[arg(long)]
+    allow_upstream_deletes: bool,
     /// PEM server certificate chain path (must be paired with `--tls-key`).
     #[arg(long, value_name = "PATH")]
     tls_cert: Option<PathBuf>,
@@ -235,6 +240,12 @@ fn run() -> Result<(), AppError> {
             println!(
                 "azcrate backend ready: engine={} container={} origin=http://127.0.0.1:{} owner_id={}",
                 state.engine, state.container_name, state.registry_port, state.owner_id
+            );
+            println!(
+                "\nStart Azcrate in front of it:\n\n  azcrate serve --registry http://127.0.0.1:{} --location \"{}\" --allow-upstream-deletes\n\n\
+                 --allow-upstream-deletes lets clients delete images from this registry. Leave it out to keep them.",
+                state.registry_port,
+                location.display()
             );
             Ok(())
         }
@@ -357,6 +368,7 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
 
     let mut allow_hosts = cmd.allow_hosts.clone();
     allow_hosts.extend(allow_hosts_from_env()?);
+    let allow_upstream_deletes = cmd.allow_upstream_deletes || upstream_deletes_from_env()?;
 
     let host_admin_url = std::env::var(host_reg::ADMIN_URL_ENV).ok();
 
@@ -387,6 +399,7 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
             tls,
             tls_hosts: cmd.tls_hosts,
             allow_hosts,
+            allow_upstream_deletes,
             seed_file: runtime.seed,
             access,
             faults,
@@ -403,6 +416,17 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
         Ok::<(), AppError>(())
     })
     .into_app_err("Azcrate runtime exited with error")?
+}
+
+fn upstream_deletes_from_env() -> Result<bool, AppError> {
+    match std::env::var(ALLOW_UPSTREAM_DELETES_ENV) {
+        Ok(value) if value.is_empty() || value == "false" => Ok(false),
+        Ok(value) if value == "true" => Ok(true),
+        Err(std::env::VarError::NotPresent) => Ok(false),
+        Ok(_) | Err(_) => Err(AppError::new(format!(
+            "{ALLOW_UPSTREAM_DELETES_ENV} must be true or false"
+        ))),
+    }
 }
 
 fn allow_hosts_from_env() -> Result<Vec<String>, AppError> {

@@ -15,6 +15,7 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, header};
 use axum::response::IntoResponse as _;
+use azcrate_oci::access::is_destructive;
 use azcrate_oci::oci::{
     OciErrorEnvelope, Origin, is_hop_by_hop, map_link, map_location, parse_connection_tokens,
     should_strip_upstream_request_header,
@@ -33,11 +34,16 @@ use tokio::sync::Semaphore;
 /// Maximum concurrent in-flight requests accepted by the facade.
 pub const DEFAULT_MAX_CONCURRENT_REQUESTS: usize = 256;
 
+/// Environment variable with the same effect as `--allow-upstream-deletes`.
+pub const ALLOW_UPSTREAM_DELETES_ENV: &str = "AZCRATE_ALLOW_UPSTREAM_DELETES";
+
 /// Shared state for the Azcrate data-plane router.
 pub struct ProxyState {
     pub upstream: UpstreamClient,
     pub external_origin: Origin,
     pub guard: RequestGuard,
+    /// Whether requests that remove stored content may reach the upstream registry.
+    pub allow_upstream_deletes: bool,
     pub access: AccessPolicy,
     pub faults: Option<Arc<Faults>>,
     pub clock: Arc<dyn Clock>,
@@ -149,6 +155,19 @@ pub async fn dispatch(State(state): State<Arc<ProxyState>>, req: Request<Body>) 
     // 3. Route ACR data-plane endpoints vs streaming OCI v2 proxy.
     let mut resp = if path.starts_with("/acr/v1/") {
         handle_acr_request(&state, req).await
+    } else if !state.allow_upstream_deletes && is_destructive(&method, &path) {
+        error_response(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "UNSUPPORTED",
+            // The setting comes first: some clients show only the start of an error.
+            &format!(
+                "Nothing was deleted. If this registry is yours to change, start azcrate with \
+                 --allow-upstream-deletes. Azcrate can't tell a throwaway registry from a real \
+                 one, and deletes can't be undone. {ALLOW_UPSTREAM_DELETES_ENV}=true does the same."
+            ),
+            None,
+            &request_id,
+        )
     } else if path == "/v2" || path == "/v2/" || path.starts_with("/v2/") {
         forward(&state, req, interrupt_download).await
     } else {
