@@ -19,8 +19,9 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use ohno::AppError;
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
 const TIMEOUT: Duration = Duration::from_secs(1);
@@ -125,6 +126,79 @@ fn a_stalled_upstream_or_client_still_times_out() -> Result<(), AppError> {
                 "reads={reads}: {result:?}"
             );
         }
+        Ok::<(), AppError>(())
+    })?
+}
+
+/// Answers the readiness probe properly until `stall` is set, then sends headers and stops.
+async fn stalling_upstream(stall: Arc<AtomicBool>) -> Result<Origin, AppError> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let origin = Origin::parse(&format!("http://{}", listener.local_addr()?))?;
+    let _upstream = spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let stall = Arc::clone(&stall);
+            let _connection = spawn(async move {
+                let mut buffer = vec![0; 4096];
+                while stream.read(&mut buffer).await.is_ok_and(|n| n > 0) {
+                    let body = if stall.load(Ordering::SeqCst) {
+                        "{"
+                    } else {
+                        "{}"
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{body}"
+                    );
+                    if stream.write_all(reply.as_bytes()).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    Ok(origin)
+}
+
+#[test]
+fn an_upstream_that_stops_after_the_headers_times_out() -> Result<(), AppError> {
+    block_on_with(&BootOptions::new("limits-body-stall"), |_| async {
+        let stall = Arc::new(AtomicBool::new(false));
+        let mut options = ServerOptions::ephemeral_http(stalling_upstream(stall.clone()).await?);
+        options.header_timeout = TIMEOUT;
+        let server = start_server(options, Shutdown::new()).await?;
+        let client = OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?;
+        assert!(server.readiness.is_ready());
+
+        stall.store(true, Ordering::SeqCst);
+        let list = client
+            .upstream()
+            .get_bounded(Method::GET, "/acr/v1/_catalog", None);
+        let (status, _, _) = tokio::time::timeout(Duration::from_secs(20), list).await??;
+        assert_eq!(status, StatusCode::GATEWAY_TIMEOUT);
+        let not_ready = async {
+            while server.readiness.is_ready() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), not_ready).await?;
+
+        server.stop().await;
+        Ok::<(), AppError>(())
+    })?
+}
+
+#[test]
+fn a_failed_connection_reports_the_systems_reason() -> Result<(), AppError> {
+    block_on_with(&BootOptions::new("limits-reason"), |_| async {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let origin = Origin::parse(&format!("http://{}", listener.local_addr()?))?;
+        drop(listener);
+        let result = UpstreamClient::new(origin, &[], DEFAULT_HEADER_TIMEOUT)?
+            .check_backend()
+            .await;
+        let Err(error) = result else {
+            return Err(AppError::new("nothing listens there"));
+        };
+        assert!(error.to_string().contains("os error"), "{error}");
         Ok::<(), AppError>(())
     })?
 }

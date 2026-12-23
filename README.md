@@ -107,6 +107,10 @@ Azcrate keeps no content of its own: everything lives in the registry you name w
 
 If the registry is yours to change, start Azcrate with `--allow-upstream-deletes` or set `AZCRATE_ALLOW_UPSTREAM_DELETES=true`. `azcrate up` prints a serve command that includes the flag, because it just created that registry for you. Pushes always go through, including one that moves a tag.
 
+### Many requests at once
+
+Azcrate does not limit how many requests run at once, but the operating system limits open files, and each connection counts as one. At that limit new connections fail, clients can get `502`, and Azcrate's log says `Too many open files`. On Linux and macOS, see the limit with `ulimit -n` and raise it in the shell that starts Azcrate, for example `ulimit -n 4096`. For a container, use `docker run --ulimit nofile=4096`. To refuse extra requests with `503` instead, set `--max-concurrent`.
+
 ## Interoperability with Azuniverse
 
 Azcrate is part of the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.4`) and composes with the rest of the family over standard Azure/OCI protocols:

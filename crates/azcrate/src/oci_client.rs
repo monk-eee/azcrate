@@ -1,6 +1,6 @@
 //! Reusable streaming OCI Distribution v2 client used by seeding and conformance tests.
 
-use crate::upstream::{UpstreamClient, UpstreamError, read_bounded_body};
+use crate::upstream::{UpstreamClient, UpstreamError};
 use axum::body::Body;
 use azcrate_oci::oci::{
     MEDIA_TYPE_DOCKER_MANIFEST_V2, MEDIA_TYPE_OCI_INDEX, MEDIA_TYPE_OCI_MANIFEST, Origin,
@@ -91,7 +91,7 @@ impl OciClient {
             .send_streaming(Method::GET, "/v2/", self.base_headers(), Body::empty())
             .await?;
         let status = resp.status();
-        let _ = read_bounded_body(resp.into_body(), 64 * 1024).await;
+        let _ = self.upstream.read_body(resp, 64 * 1024).await;
         Ok(status)
     }
 
@@ -103,7 +103,7 @@ impl OciClient {
             .send_streaming(Method::HEAD, &path, self.base_headers(), Body::empty())
             .await?;
         let status = resp.status();
-        let _ = read_bounded_body(resp.into_body(), 64 * 1024).await;
+        let _ = self.upstream.read_body(resp, 64 * 1024).await;
         match status {
             StatusCode::OK => Ok(true),
             StatusCode::NOT_FOUND => Ok(false),
@@ -152,7 +152,7 @@ impl OciClient {
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok())
             .map(ToOwned::to_owned);
-        let start_body = read_bounded_body(start.into_body(), 64 * 1024).await?;
+        let start_body = self.upstream.read_body(start, 64 * 1024).await?;
         if start_status != StatusCode::ACCEPTED {
             return Err(OciClientError::HttpStatus {
                 operation: "POST blob upload",
@@ -176,7 +176,7 @@ impl OciClient {
             .send_streaming(Method::PUT, &put_path, headers, Body::from(bytes))
             .await?;
         let put_status = put.status();
-        let put_body = read_bounded_body(put.into_body(), 64 * 1024).await?;
+        let put_body = self.upstream.read_body(put, 64 * 1024).await?;
         if put_status != StatusCode::CREATED {
             return Err(OciClientError::HttpStatus {
                 operation: "PUT blob upload",
@@ -211,7 +211,7 @@ impl OciClient {
             .and_then(|v| v.to_str().ok())
             .map(ToOwned::to_owned)
             .ok_or(OciClientError::MissingHeader("Location"))?;
-        let start_body = read_bounded_body(start.into_body(), 64 * 1024).await?;
+        let start_body = self.upstream.read_body(start, 64 * 1024).await?;
         if start_status != StatusCode::ACCEPTED {
             return Err(OciClientError::HttpStatus {
                 operation: "POST chunked upload",
@@ -255,7 +255,7 @@ impl OciClient {
             {
                 loc = next_loc.to_owned();
             }
-            let patch_body = read_bounded_body(patch.into_body(), 64 * 1024).await?;
+            let patch_body = self.upstream.read_body(patch, 64 * 1024).await?;
             if status != StatusCode::ACCEPTED {
                 return Err(OciClientError::HttpStatus {
                     operation: "PATCH blob chunk",
@@ -274,7 +274,7 @@ impl OciClient {
             .send_streaming(Method::PUT, &final_path, headers, Body::empty())
             .await?;
         let put_status = put.status();
-        let put_body = read_bounded_body(put.into_body(), 64 * 1024).await?;
+        let put_body = self.upstream.read_body(put, 64 * 1024).await?;
         if put_status != StatusCode::CREATED {
             return Err(OciClientError::HttpStatus {
                 operation: "PUT chunked upload finalize",
@@ -312,7 +312,7 @@ impl OciClient {
             .get("docker-content-digest")
             .and_then(|v| v.to_str().ok())
             .map(ToOwned::to_owned);
-        let body = read_bounded_body(resp.into_body(), 64 * 1024).await?;
+        let body = self.upstream.read_body(resp, 64 * 1024).await?;
         if status != StatusCode::CREATED {
             return Err(OciClientError::HttpStatus {
                 operation: "PUT manifest",
@@ -352,7 +352,7 @@ impl OciClient {
             .get("docker-content-digest")
             .and_then(|v| v.to_str().ok())
             .map(ToOwned::to_owned);
-        let body = read_bounded_body(resp.into_body(), 64 * 1024).await?;
+        let body = self.upstream.read_body(resp, 64 * 1024).await?;
         match status {
             StatusCode::OK => Ok(Some(
                 digest.ok_or(OciClientError::MissingHeader("Docker-Content-Digest"))?,
@@ -395,7 +395,7 @@ impl OciClient {
             .get("docker-content-digest")
             .and_then(|v| v.to_str().ok())
             .map(ToOwned::to_owned);
-        let bytes = read_bounded_body(resp.into_body(), 4 * 1024 * 1024).await?;
+        let bytes = self.upstream.read_body(resp, 4 * 1024 * 1024).await?;
         if status != StatusCode::OK {
             return Err(OciClientError::HttpStatus {
                 operation: "GET manifest",
@@ -433,7 +433,7 @@ impl OciClient {
             .send_streaming(Method::GET, &path, self.base_headers(), Body::empty())
             .await?;
         let status = resp.status();
-        let bytes = read_bounded_body(resp.into_body(), 32 * 1024 * 1024).await?;
+        let bytes = self.upstream.read_body(resp, 32 * 1024 * 1024).await?;
         if status != StatusCode::OK {
             return Err(OciClientError::HttpStatus {
                 operation: "GET blob",
@@ -459,7 +459,7 @@ impl OciClient {
             .send_streaming(Method::GET, &path, self.base_headers(), Body::empty())
             .await?;
         let status = resp.status();
-        let bytes = read_bounded_body(resp.into_body(), 4 * 1024 * 1024).await?;
+        let bytes = self.upstream.read_body(resp, 4 * 1024 * 1024).await?;
         if status != StatusCode::OK {
             return Err(OciClientError::HttpStatus {
                 operation: "GET tags/list",

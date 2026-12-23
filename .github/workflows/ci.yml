@@ -359,6 +359,24 @@ jobs:
           if "${CRANE}" delete "127.0.0.1:10066/${REPO}/podman@${DIGEST}"; then echo "delete was not refused"; exit 1; fi
           "${CRANE}" manifest "127.0.0.1:5000/${REPO}/podman@${DIGEST}" >/dev/null
 
+          echo '--- The log names the reason when open files run out'
+          serve clients-files 10070 10071 --registry http://127.0.0.1:5000 --in-memory --allow-insecure-http
+          python3 - "${PIDS[-1]}" <<'PYTHON'
+          import http.client, os, subprocess, sys
+          pid = sys.argv[1]
+          clients = [http.client.HTTPConnection("127.0.0.1", 10070) for _ in range(20)]
+          for client in clients:
+              client.connect()
+              client.request("GET", "/unknown")
+              client.getresponse().read()
+          used = len(os.listdir(f"/proc/{pid}/fd"))
+          subprocess.run(["prlimit", "--pid", pid, f"--nofile={used}:{used}"], check=True)
+          for client in clients:
+              client.request("GET", "/v2/_catalog")
+          print("statuses", sorted({client.getresponse().status for client in clients}))
+          PYTHON
+          grep -m1 -F 'Too many open files' "${RECEIPTS}/clients-files.log"
+
           echo '--- azcrate up prints a working serve command, also after its port changed'
           up() { "${BIN}" up --engine docker --location "${W}/up"; }
           up | tee "${W}/up.txt"

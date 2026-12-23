@@ -30,6 +30,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
+use tracing::warn;
 
 /// No limit by default: bodies are streamed, so a waiting request costs little, and a
 /// client that gets 503 for one layer fails the whole pull or push.
@@ -294,7 +295,9 @@ async fn forward(
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-fn map_upstream_error(err: &UpstreamError) -> Response<Body> {
+/// Logs the reason and answers without it: it can name addresses the client need not see.
+pub(crate) fn map_upstream_error(err: &UpstreamError) -> Response<Body> {
+    warn!(error = %err, "request to the upstream registry failed");
     let (status, code, msg) = match err {
         UpstreamError::Timeout(_) => (
             StatusCode::GATEWAY_TIMEOUT,
@@ -304,7 +307,7 @@ fn map_upstream_error(err: &UpstreamError) -> Response<Body> {
         _ => (
             StatusCode::BAD_GATEWAY,
             "UNAVAILABLE",
-            "upstream OCI registry backend is unavailable",
+            "the upstream registry is unavailable; Azcrate's log has the reason",
         ),
     };
     let envelope = OciErrorEnvelope::single(code, msg);

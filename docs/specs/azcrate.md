@@ -55,9 +55,9 @@ The rules are shared by the emulator family and come from `azuniverse-runtime` (
 
 ### 4.2 Azure Container Registry data plane (`/acr/v1/...`)
 
-- `GET /acr/v1/_catalog` (`n`, `last`, `Link` pagination, sorted lexicographically)
+- `GET /acr/v1/_catalog` (`n`, `last`, `Link` pagination, in the upstream registry's order)
 - `GET /acr/v1/{name}/_tags` and `GET /acr/v1/{name}/_tags/{reference}`
-- `GET /acr/v1/{name}/_manifests` and `GET /acr/v1/{name}/_manifests/{digest}`
+- `GET /acr/v1/{name}/_manifests` and `GET /acr/v1/{name}/_manifests/{digest}`. The list has only manifests with a tag, because the OCI API cannot list others.
 - Timestamps (`createdTime`/`lastUpdateTime`) and writable `changeableAttributes` are intentionally omitted rather than fabricated from OCI metadata. `orderby=timedesc`/`timeasc` returns `400 UNSUPPORTED`; mutating ACR metadata requests (`PATCH`) and unimplemented `/acr/v1/...` routes return `501 UNSUPPORTED`.
 
 ## 5. Explicit non-goals

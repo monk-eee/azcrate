@@ -23,6 +23,7 @@ use http_body_util::BodyExt as _;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 
@@ -61,6 +62,8 @@ struct RegistryData {
     page_size: Option<usize>,
     /// Makes every next-page link point at the first page.
     repeat_pages: bool,
+    /// Ignores `last` and links to the next page with a token of its own.
+    own_page_tokens: bool,
     /// Answers 503 for manifest requests with this reference.
     failing_reference: Option<String>,
 }
@@ -142,6 +145,12 @@ impl MockOciBackend {
         }
     }
 
+    pub fn use_own_page_tokens(&self) {
+        if let Ok(mut data) = self.state.data.lock() {
+            data.own_page_tokens = true;
+        }
+    }
+
     pub fn fail_reference(&self, reference: &str) {
         if let Ok(mut data) = self.state.data.lock() {
             data.failing_reference = Some(reference.to_owned());
@@ -163,21 +172,29 @@ impl MockOciBackend {
     }
 }
 
-/// Answers one page of a sorted name list, with a `Link` to the next one if there is more.
+/// Answers one page of a name list, with a `Link` to the next one if there is more.
+/// `after(last, count)` returns up to `count` sorted names that follow `last`.
 fn name_list(
     data: &RegistryData,
     path: &str,
     query: &str,
     key: &str,
-    names: Vec<String>,
+    after: impl Fn(&str, usize) -> Vec<String>,
 ) -> Response<Body> {
-    let last = query_param(query, "last").unwrap_or_default();
-    let mut page: Vec<String> = names.into_iter().filter(|n| n.as_str() > last).collect();
-    let size = data.page_size.unwrap_or(usize::MAX);
+    let cursor = if data.own_page_tokens {
+        "token"
+    } else {
+        "last"
+    };
+    let last = query_param(query, cursor)
+        .unwrap_or_default()
+        .replace("%2F", "/");
+    let size = data.page_size.unwrap_or(usize::MAX - 1);
+    let mut page = after(&last, size + 1);
     let more = page.len() > size;
     page.truncate(size);
     let link = more.then(|| match page.last() {
-        Some(name) if !data.repeat_pages => format!("<{path}?last={name}>; rel=\"next\""),
+        Some(name) if !data.repeat_pages => format!("<{path}?{cursor}={name}>; rel=\"next\""),
         _ => format!("<{path}>; rel=\"next\""),
     });
     let mut resp = (StatusCode::OK, Json(json!({ key: page }))).into_response();
@@ -239,8 +256,10 @@ async fn handle_backend(
         let Ok(data) = state.data.lock() else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
-        let repos = data.manifests.keys().cloned().collect();
-        return name_list(&data, &path, &query, "repositories", repos);
+        return name_list(&data, &path, &query, "repositories", |last, count| {
+            let rest = data.manifests.range::<str, _>((Excluded(last), Unbounded));
+            rest.take(count).map(|(name, _)| name.clone()).collect()
+        });
     }
 
     let Some(rest) = path.strip_prefix("/v2/") else {
@@ -257,8 +276,10 @@ async fn handle_backend(
         let Some(tags) = data.tags.get(repo) else {
             return oci_err(StatusCode::NOT_FOUND, "NAME_UNKNOWN", "repository unknown");
         };
-        let tags = tags.iter().cloned().collect();
-        return name_list(&data, &path, &query, "tags", tags);
+        return name_list(&data, &path, &query, "tags", |last, count| {
+            let rest = tags.range::<str, _>((Excluded(last), Unbounded));
+            rest.take(count).cloned().collect()
+        });
     }
 
     // POST /v2/{name}/blobs/uploads/

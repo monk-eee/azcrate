@@ -57,6 +57,19 @@ pub enum UpstreamError {
     MetadataTooLarge { limit: usize },
 }
 
+/// Hyper's own message is only "client error (Connect)"; the operating system's reason, such
+/// as too many open files, is further down.
+fn with_causes(error: &dyn std::error::Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        text.push_str(": ");
+        text.push_str(&error.to_string());
+        cause = error.source();
+    }
+    text
+}
+
 /// Reports every frame that Hyper takes from the request body. Hyper takes the next one
 /// only when the backend has room for it, so a stalled client and a stalled backend both
 /// stop the reports.
@@ -204,7 +217,7 @@ impl UpstreamClient {
             tokio::select! {
                 biased;
                 result = &mut response => {
-                    return result.map_err(|err| UpstreamError::Transport(err.to_string()));
+                    return result.map_err(|err| UpstreamError::Transport(with_causes(&err)));
                 }
                 () = progress.notified() => {}
                 () = tokio::time::sleep(self.header_timeout) => {
@@ -212,6 +225,15 @@ impl UpstreamClient {
                 }
             }
         }
+    }
+
+    /// Reads a small response body, with this client's timeout for silence.
+    pub(crate) async fn read_body(
+        &self,
+        response: Response<Incoming>,
+        limit: usize,
+    ) -> Result<Bytes, UpstreamError> {
+        read_body(response.into_body(), limit, self.header_timeout).await
     }
 
     /// Probes backend reachability and OCI Distribution v2 readiness (`GET /v2/`).
@@ -225,8 +247,11 @@ impl UpstreamClient {
             .get("docker-distribution-api-version")
             .and_then(|v| v.to_str().ok())
             .map(ToOwned::to_owned);
-        // Drain small response body to allow connection reuse.
-        let _ = read_bounded_body(resp.into_body(), 64 * 1024).await;
+        // Drain small response body to allow connection reuse. A backend that stops in the
+        // middle of it is not ready.
+        if let Err(err @ UpstreamError::Timeout(_)) = self.read_body(resp, 64 * 1024).await {
+            return Err(err);
+        }
         Ok(BackendProbe {
             status,
             api_version,
@@ -251,7 +276,7 @@ impl UpstreamClient {
             .await?;
         let status = resp.status();
         let resp_headers = resp.headers().clone();
-        let body = read_bounded_body(resp.into_body(), MAX_METADATA_BYTES).await?;
+        let body = self.read_body(resp, MAX_METADATA_BYTES).await?;
         Ok((status, resp_headers, body))
     }
 }
@@ -270,11 +295,23 @@ impl BackendProbe {
     }
 }
 
-/// Reads an [`Incoming`] HTTP body up to `limit` bytes, aborting immediately if exceeded.
-pub async fn read_bounded_body(mut body: Incoming, limit: usize) -> Result<Bytes, UpstreamError> {
+/// Reads an [`Incoming`] HTTP body up to `limit` bytes, aborting immediately if exceeded or
+/// if nothing arrives for [`DEFAULT_HEADER_TIMEOUT`].
+pub async fn read_bounded_body(body: Incoming, limit: usize) -> Result<Bytes, UpstreamError> {
+    read_body(body, limit, DEFAULT_HEADER_TIMEOUT).await
+}
+
+async fn read_body(
+    mut body: Incoming,
+    limit: usize,
+    silence: Duration,
+) -> Result<Bytes, UpstreamError> {
     let mut buf = Vec::new();
-    while let Some(frame_res) = body.frame().await {
-        let frame = frame_res.map_err(|e| UpstreamError::Body(e.to_string()))?;
+    while let Some(frame_res) = tokio::time::timeout(silence, body.frame())
+        .await
+        .map_err(|_| UpstreamError::Timeout(silence))?
+    {
+        let frame = frame_res.map_err(|e| UpstreamError::Body(with_causes(&e)))?;
         if let Some(data) = frame.data_ref() {
             if buf.len().saturating_add(data.len()) > limit {
                 return Err(UpstreamError::MetadataTooLarge { limit });

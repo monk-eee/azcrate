@@ -5,7 +5,7 @@
 //! timestamps or writable `changeableAttributes`. Unsupported ACR endpoints and
 //! mutating attribute updates return explicit `501 Not Implemented` responses.
 
-use crate::registry::ProxyState;
+use crate::registry::{ProxyState, map_upstream_error};
 use axum::Json;
 use axum::body::Body;
 use axum::http::{HeaderValue, Method, Request, Response, StatusCode, header};
@@ -18,6 +18,7 @@ use azcrate_oci::acr::{
 use azcrate_oci::oci::{
     OciErrorEnvelope, parse_config_platform, parse_manifest_summary, sha256_digest,
 };
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -89,12 +90,11 @@ async fn handle_catalog(
         }
     };
 
-    let repos = match fetch_all_names(state, "/v2/_catalog".to_owned()).await {
-        Ok(repos) => repos,
-        Err(resp) => return resp,
-    };
-
-    let (page, next) = paginate_by_key(repos, query.last.as_deref(), limit, String::as_str);
+    let (page, next) =
+        match fetch_names_page(state, "/v2/_catalog", query.last.as_deref(), limit).await {
+            Ok(page) => page,
+            Err(resp) => return resp,
+        };
 
     let mut resp = (
         StatusCode::OK,
@@ -124,12 +124,12 @@ async fn handle_tags_list(
         }
     };
 
-    let tags = match fetch_repo_tags(state, repository).await {
-        Ok(t) => t,
-        Err(resp) => return resp,
-    };
-
-    let (page_names, next) = paginate_by_key(tags, query.last.as_deref(), limit, String::as_str);
+    let list = format!("/v2/{repository}/tags/list");
+    let (page_names, next) =
+        match fetch_names_page(state, &list, query.last.as_deref(), limit).await {
+            Ok(page) => page,
+            Err(resp) => return resp,
+        };
 
     let mut entries = Vec::with_capacity(page_names.len());
     for tag in page_names {
@@ -297,15 +297,91 @@ async fn fetch_all_names(
     state: &Arc<ProxyState>,
     first_page: String,
 ) -> Result<Vec<String>, Response<Body>> {
+    let mut pages = NamePages::new(state, first_page);
     let mut names = Vec::new();
-    let mut seen = HashSet::new();
-    let mut next_page = Some(first_page);
-    while let Some(page) = next_page {
-        let (status, headers, body) = state
+    while let Some(mut page) = pages.next().await? {
+        names.append(&mut page);
+    }
+    Ok(names)
+}
+
+/// Reads up to `limit` names that follow `last`, and the name to continue from if there are
+/// more. Reads only the upstream pages it needs, in the upstream's own order.
+async fn fetch_names_page(
+    state: &Arc<ProxyState>,
+    list: &str,
+    last: Option<&str>,
+    limit: usize,
+) -> Result<(Vec<String>, Option<String>), Response<Body>> {
+    let first_page = last.map_or_else(
+        || list.to_owned(),
+        |last| {
+            format!(
+                "{list}?last={}",
+                utf8_percent_encode(last, NON_ALPHANUMERIC)
+            )
+        },
+    );
+    let mut pages = NamePages::new(state, first_page);
+    let mut names = pages.next().await?.unwrap_or_default();
+    if let (Some(last), Some(first)) = (last, names.first())
+        && !follows(first, last)
+    {
+        // This registry ignores `last` and started again: find the place ourselves.
+        let mut all = fetch_all_names(state, list.to_owned()).await?;
+        names = match all.iter().position(|name| name == last) {
+            Some(index) => all.split_off(index + 1),
+            None => {
+                all.retain(|name| name.as_str() > last);
+                all.sort();
+                all
+            }
+        };
+    } else {
+        while names.len() <= limit
+            && let Some(mut page) = pages.next().await?
+        {
+            names.append(&mut page);
+        }
+    }
+    let more = names.len() > limit;
+    names.truncate(limit);
+    let next = names.last().filter(|_| more).cloned();
+    Ok((names, next))
+}
+
+/// Whether `name` comes after `last` in either order registries use: plain bytes, or path by
+/// path, where `a/b` comes before `a-b`.
+fn follows(name: &str, last: &str) -> bool {
+    name > last || name.split('/').gt(last.split('/'))
+}
+
+/// Walks an upstream name list page by page.
+struct NamePages<'a> {
+    state: &'a Arc<ProxyState>,
+    next_page: Option<String>,
+    seen: HashSet<String>,
+}
+
+impl<'a> NamePages<'a> {
+    fn new(state: &'a Arc<ProxyState>, first_page: String) -> Self {
+        Self {
+            state,
+            next_page: Some(first_page),
+            seen: HashSet::new(),
+        }
+    }
+
+    async fn next(&mut self) -> Result<Option<Vec<String>>, Response<Body>> {
+        let Some(page) = self.next_page.take() else {
+            return Ok(None);
+        };
+        let (status, headers, body) = self
+            .state
             .upstream
             .get_bounded(Method::GET, &page, None)
             .await
-            .map_err(|_| upstream_unavailable())?;
+            .map_err(|err| map_upstream_error(&err))?;
         if status == StatusCode::NOT_FOUND {
             return Err(acr_error(
                 StatusCode::NOT_FOUND,
@@ -327,11 +403,10 @@ async fn fetch_all_names(
                 "the upstream registry returned an invalid list",
             )
         })?;
-        names.append(&mut parsed.names.unwrap_or_default());
-        seen.insert(page);
-        next_page = match next_link(&headers) {
+        self.seen.insert(page);
+        self.next_page = match next_link(&headers) {
             NextLink::None => None,
-            NextLink::Page(next) if !seen.contains(&next) => Some(next),
+            NextLink::Page(next) if !self.seen.contains(&next) => Some(next),
             NextLink::Page(_) | NextLink::Invalid => {
                 return Err(acr_error(
                     StatusCode::BAD_GATEWAY,
@@ -341,8 +416,8 @@ async fn fetch_all_names(
                 ));
             }
         };
+        Ok(Some(parsed.names.unwrap_or_default()))
     }
-    Ok(names)
 }
 
 /// Looks up the digest behind a tag. `Ok(None)` means the tag does not exist.
@@ -356,7 +431,7 @@ async fn resolve_tag_digest(
         .upstream
         .get_bounded(Method::HEAD, &path, Some(ACCEPT_MANIFESTS))
         .await
-        .map_err(|_| upstream_unavailable())?;
+        .map_err(|err| map_upstream_error(&err))?;
     if status == StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -373,14 +448,6 @@ async fn resolve_tag_digest(
     }
 }
 
-fn upstream_unavailable() -> Response<Body> {
-    acr_error(
-        StatusCode::BAD_GATEWAY,
-        "UNAVAILABLE",
-        "upstream OCI registry backend is unavailable",
-    )
-}
-
 async fn fetch_manifest_attributes(
     state: &Arc<ProxyState>,
     repository: &str,
@@ -392,19 +459,19 @@ async fn fetch_manifest_attributes(
         .upstream
         .get_bounded(Method::GET, &path, Some(ACCEPT_MANIFESTS))
         .await
-        .map_err(|_| upstream_unavailable())?;
+        .map_err(|err| map_upstream_error(&err))?;
     if status == StatusCode::NOT_FOUND {
         return Err(acr_error(
             StatusCode::NOT_FOUND,
             "MANIFEST_UNKNOWN",
-            "manifest unknown",
+            &format!("manifest {digest} is unknown"),
         ));
     }
     if status != StatusCode::OK {
         return Err(acr_error(
             status,
             "UNAVAILABLE",
-            "backend manifest lookup failed",
+            &format!("the upstream registry could not return manifest {digest}"),
         ));
     }
 
@@ -413,7 +480,7 @@ async fn fetch_manifest_attributes(
         return Err(acr_error(
             StatusCode::BAD_GATEWAY,
             "DIGEST_INVALID",
-            "backend manifest bytes did not match requested digest",
+            &format!("the upstream registry returned other content for manifest {digest}"),
         ));
     }
 
@@ -424,7 +491,7 @@ async fn fetch_manifest_attributes(
         acr_error(
             StatusCode::BAD_GATEWAY,
             "MANIFEST_INVALID",
-            "manifest JSON could not be parsed",
+            &format!("manifest {digest} is not valid manifest JSON"),
         )
     })?;
 
@@ -533,6 +600,16 @@ fn acr_error(status: StatusCode, code: &str, message: &str) -> Response<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_follow_in_byte_or_path_order() {
+        for (name, last) in [("b", "a"), ("a/b", "a"), ("a/b", "a-b"), ("a-b", "a/b")] {
+            assert!(follows(name, last), "{name} after {last}");
+        }
+        for (name, last) in [("a", "a"), ("a", "b"), ("a", "a/b"), ("a/a", "a/b")] {
+            assert!(!follows(name, last), "{name} not after {last}");
+        }
+    }
 
     #[test]
     fn next_link_is_found_in_every_common_form() {
