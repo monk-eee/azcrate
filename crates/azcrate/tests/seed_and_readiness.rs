@@ -238,7 +238,10 @@ fn a_log_file_that_cannot_be_opened_stops_the_start() -> Result<(), AppError> {
     child.kill()?;
     let output = child.wait_with_output()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let expected = format!("error: could not open the log file: {reason}");
+    let expected = format!(
+        "error: --log-file {}: could not open the log file: {reason}",
+        log.display()
+    );
     assert!(stderr.contains(&expected), "{stderr}");
     assert_eq!(output.status.code(), Some(1));
     Ok(())

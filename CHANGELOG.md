@@ -6,7 +6,7 @@ All notable changes to Azcrate are documented in this file.
 
 ### Fixed
 
-- **Azcrate no longer starts without the log you asked for.** If the file given with `--log-file` can't be opened, it stops and says why. Before, it ran without any log and didn't tell you.
+- **Azcrate no longer starts without the log you asked for.** If the file given with `--log-file` can't be opened, it stops and names the file and the reason. Before, it ran without any log and didn't tell you.
 
 ## [0.1.4] - 2026-12-24
 
