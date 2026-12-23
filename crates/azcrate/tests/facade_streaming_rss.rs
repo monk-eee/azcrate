@@ -7,6 +7,7 @@ mod common;
 use azcrate::oci_client::OciClient;
 use azcrate::upstream::{DEFAULT_HEADER_TIMEOUT, UpstreamClient};
 use azcrate::{ServerOptions, start_server};
+use azuniverse_clock::TestClock;
 use azuniverse_runtime::Shutdown;
 use azuniverse_runtime::boot::{BootOptions, block_on_with};
 use azuniverse_tls::Settings as TlsSettings;
@@ -14,6 +15,8 @@ use http::{HeaderMap, Method, StatusCode};
 use http_body_util::BodyExt as _;
 use ohno::AppError;
 use ring::digest::{Context, SHA256};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tempfile::TempDir;
 
@@ -146,6 +149,36 @@ fn trusted_https_with_scoped_local_ca_serves_oci_v2() -> Result<(), AppError> {
         assert_eq!(client.check_v2().await?, StatusCode::OK);
 
         server.stop().await;
+        backend.stop().await;
+        Ok::<(), AppError>(())
+    })?
+}
+
+/// Clients compare the certificate with their own clock, not with the test clock.
+#[test]
+fn a_test_clock_does_not_date_the_certificate() -> Result<(), AppError> {
+    block_on_with(&BootOptions::new("https-test-clock"), |_| async {
+        let backend = common::MockOciBackend::start().await?;
+        let dir = TempDir::new()?;
+        let location = std::fs::canonicalize(dir.path())?;
+        let in_2040 = SystemTime::UNIX_EPOCH + Duration::from_secs(2_208_988_800);
+        let clock = Arc::new(TestClock::frozen(in_2040));
+        for test_clock in [Some(clock), None] {
+            let mut options = ServerOptions::ephemeral_http(backend.origin.clone());
+            options.location = Some(location.clone());
+            options.tls = Some(TlsSettings::Generate);
+            if let Some(clock) = test_clock {
+                options.clock = clock.clone();
+                options.test_clock = Some(clock);
+            }
+            let server = start_server(options, Shutdown::new()).await?;
+            let ca = server.ca_pem_path.clone();
+            let ca = ca.ok_or_else(|| AppError::new("no CA certificate"))?;
+            let origin = server.external_origin.clone();
+            let client = OciClient::new(origin, &[ca.as_path()], DEFAULT_HEADER_TIMEOUT)?;
+            assert_eq!(client.check_v2().await?, StatusCode::OK);
+            server.stop().await;
+        }
         backend.stop().await;
         Ok::<(), AppError>(())
     })?
