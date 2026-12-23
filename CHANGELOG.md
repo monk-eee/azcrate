@@ -4,6 +4,13 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Slow uploads of large layers no longer fail after 30 seconds.** `--upstream-timeout-secs` now counts only time in which nothing moves. An upload that keeps sending can take as long as it needs; a stalled one still gets `504`. (#17)
+- **More than 256 requests at once no longer get `503`.** There is no limit unless you set `--max-concurrent`. (#18)
+- **ACR lists are complete.** `/acr/v1/_catalog` stopped after 100 pages of the upstream registry, and `_tags` and `_manifests` after the first, so existing repositories and tags could look missing. If a page or a tag can't be read, Azcrate now answers with an error instead of a shorter list. (#19)
+- Looking up a tag while the upstream registry fails gives an error instead of "tag not found". (#19)
+
 ## [0.1.3] - 2026-12-23
 
 Upgrade if you run Azcrate 0.1.2 or earlier. This release keeps other websites away from a local Azcrate, and keeps deletes away from the registry behind it unless you allow them.

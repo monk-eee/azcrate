@@ -303,7 +303,7 @@ jobs:
           expect 403 -H 'Host: other.example.com' http://127.0.0.1:10061/status
           expect 403 -H 'Origin: https://other.example.com' http://127.0.0.1:10061/requests
 
-          echo '--- Podman push, pull and delete'
+          echo '--- Podman push and pull, Skopeo copy and delete'
           mkdir -p "${W}/certs" "${W}/img"
           cp "${CA}" "${W}/certs/ca.crt"
           echo "podman-${GITHUB_RUN_ID}" > "${W}/img/hello.txt"
@@ -313,6 +313,10 @@ jobs:
           podman push --cert-dir "${W}/certs" "${IMG}"
           podman rmi -f "${IMG}" >/dev/null
           podman pull --cert-dir "${W}/certs" "${IMG}"
+          COPY="docker://${TLS}/${REPO}/skopeo:1"
+          skopeo copy --src-cert-dir "${W}/certs" --dest-cert-dir "${W}/certs" "docker://${IMG}" "${COPY}"
+          skopeo delete --cert-dir "${W}/certs" "${COPY}"
+          if skopeo inspect --cert-dir "${W}/certs" "${COPY}"; then echo "skopeo delete had no effect"; exit 1; fi
 
           echo '--- containerd pull'
           sudo ctr images pull --plain-http "${HTTP}/${REPO}/podman:1"

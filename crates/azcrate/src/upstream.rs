@@ -9,6 +9,7 @@ use axum::body::Body;
 use azcrate_oci::oci::Origin;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
+use http_body::{Body as HttpBody, Frame, SizeHint};
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
@@ -19,11 +20,15 @@ use rustls::RootCertStore;
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::pem::PemObject as _;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 use thiserror::Error;
+use tokio::sync::Notify;
 
-/// Default timeout waiting for the backend to accept and return response headers.
+/// Default time a request to the backend may go without any progress before its response
+/// headers arrive.
 pub const DEFAULT_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Hard cap for small metadata/JSON responses read by ACR translation or seed verification.
 pub const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
@@ -42,7 +47,7 @@ pub enum UpstreamError {
     InvalidUri(#[from] http::uri::InvalidUri),
     #[error("invalid HTTP request: {0}")]
     InvalidRequest(#[from] http::Error),
-    #[error("upstream request timed out after {0:?}")]
+    #[error("upstream request made no progress for {0:?}")]
     Timeout(Duration),
     #[error("upstream connection error: {0}")]
     Transport(String),
@@ -50,6 +55,38 @@ pub enum UpstreamError {
     Body(String),
     #[error("upstream metadata response exceeded {limit} byte limit")]
     MetadataTooLarge { limit: usize },
+}
+
+/// Reports every frame that Hyper takes from the request body. Hyper takes the next one
+/// only when the backend has room for it, so a stalled client and a stalled backend both
+/// stop the reports.
+struct ProgressBody {
+    inner: Body,
+    progress: Arc<Notify>,
+}
+
+impl HttpBody for ProgressBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        let polled = Pin::new(&mut self.inner).poll_frame(cx);
+        if polled.is_ready() {
+            self.progress.notify_one();
+        }
+        polled
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
 }
 
 /// Fixed-origin streaming client for the single configured private OCI registry backend.
@@ -143,6 +180,8 @@ impl UpstreamClient {
     ///
     /// Returns as soon as response headers arrive; the returned [`Incoming`] body is
     /// streamed directly by the caller with backpressure and zero full-body buffering.
+    /// The timeout counts silence only: it restarts whenever part of `body` moves on to
+    /// the backend, so a slow upload can take as long as it needs.
     pub async fn send_streaming(
         &self,
         method: Method,
@@ -155,11 +194,23 @@ impl UpstreamClient {
         if let Some(dst) = builder.headers_mut() {
             *dst = headers;
         }
-        let req = builder.body(body)?;
-        match tokio::time::timeout(self.header_timeout, self.client.request(req)).await {
-            Ok(Ok(resp)) => Ok(resp),
-            Ok(Err(err)) => Err(UpstreamError::Transport(err.to_string())),
-            Err(_) => Err(UpstreamError::Timeout(self.header_timeout)),
+        let progress = Arc::new(Notify::new());
+        let req = builder.body(Body::new(ProgressBody {
+            inner: body,
+            progress: Arc::clone(&progress),
+        }))?;
+        let mut response = std::pin::pin!(self.client.request(req));
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut response => {
+                    return result.map_err(|err| UpstreamError::Transport(err.to_string()));
+                }
+                () = progress.notified() => {}
+                () = tokio::time::sleep(self.header_timeout) => {
+                    return Err(UpstreamError::Timeout(self.header_timeout));
+                }
+            }
         }
     }
 

@@ -90,9 +90,9 @@ pub struct ServerOptions {
     pub clock: Arc<dyn Clock>,
     /// Optional `TestClock` exposed on `/clock/*` admin routes.
     pub test_clock: Option<Arc<TestClock>>,
-    /// Maximum concurrent in-flight requests.
+    /// Maximum requests waiting for a response at once; more get `503`. Unlimited by default.
     pub max_concurrent_requests: usize,
-    /// Upstream header timeout.
+    /// How long an upstream request may go without progress before its response starts.
     pub header_timeout: Duration,
     /// Optional loopback `azuniverse` host admin URL (`AZUNIVERSE_ADMIN_URL`) for opt-in discovery registration.
     pub host_admin_url: Option<String>,
@@ -335,7 +335,11 @@ pub async fn start_server(
         faults: options.faults,
         clock: Arc::clone(&options.clock),
         metrics: Arc::clone(&metrics),
-        concurrency: Arc::new(Semaphore::new(options.max_concurrent_requests.max(1))),
+        concurrency: Arc::new(Semaphore::new(
+            options
+                .max_concurrent_requests
+                .clamp(1, Semaphore::MAX_PERMITS),
+        )),
     });
     let data_router = Router::new().fallback(dispatch).with_state(proxy_state);
 

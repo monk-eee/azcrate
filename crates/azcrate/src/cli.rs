@@ -168,10 +168,12 @@ struct ServeCmd {
     /// Accepted JWT audience(s) for `--auth jwks` (repeatable).
     #[arg(long = "audience", value_name = "AUDIENCE")]
     audiences: Vec<String>,
-    /// Maximum concurrent in-flight requests.
-    #[arg(long, default_value_t = crate::registry::DEFAULT_MAX_CONCURRENT_REQUESTS)]
-    max_concurrent: usize,
-    /// Upstream response header timeout in seconds.
+    /// Answer `503` when more than this many requests wait for a response at once. No limit
+    /// unless set.
+    #[arg(long, value_name = "REQUESTS")]
+    max_concurrent: Option<usize>,
+    /// Seconds without progress before an upstream request fails with `504`. Time spent
+    /// sending an upload does not count while data keeps moving.
     #[arg(long, default_value_t = 30)]
     upstream_timeout_secs: u64,
     /// Gracefully stop when standard input closes.
@@ -425,7 +427,9 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
             faults,
             clock,
             test_clock,
-            max_concurrent_requests: cmd.max_concurrent,
+            max_concurrent_requests: cmd
+                .max_concurrent
+                .unwrap_or(crate::registry::DEFAULT_MAX_CONCURRENT_REQUESTS),
             header_timeout: Duration::from_secs(cmd.upstream_timeout_secs.max(1)),
             host_admin_url,
         };

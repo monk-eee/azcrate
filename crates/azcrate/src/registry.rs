@@ -31,8 +31,9 @@ use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
-/// Maximum concurrent in-flight requests accepted by the facade.
-pub const DEFAULT_MAX_CONCURRENT_REQUESTS: usize = 256;
+/// No limit by default: bodies are streamed, so a waiting request costs little, and a
+/// client that gets 503 for one layer fails the whole pull or push.
+pub const DEFAULT_MAX_CONCURRENT_REQUESTS: usize = Semaphore::MAX_PERMITS;
 
 /// Environment variable with the same effect as `--allow-upstream-deletes`.
 pub const ALLOW_UPSTREAM_DELETES_ENV: &str = "AZCRATE_ALLOW_UPSTREAM_DELETES";
@@ -82,7 +83,7 @@ pub async fn dispatch(State(state): State<Arc<ProxyState>>, req: Request<Body>) 
         let resp = error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             "UNAVAILABLE",
-            "registry facade concurrency limit reached",
+            "more requests at once than --max-concurrent allows",
             Some(1),
             &request_id,
         );
@@ -298,7 +299,7 @@ fn map_upstream_error(err: &UpstreamError) -> Response<Body> {
         UpstreamError::Timeout(_) => (
             StatusCode::GATEWAY_TIMEOUT,
             "UNAVAILABLE",
-            "upstream OCI registry backend timed out",
+            "the upstream registry made no progress within the time set by --upstream-timeout-secs",
         ),
         _ => (
             StatusCode::BAD_GATEWAY,
