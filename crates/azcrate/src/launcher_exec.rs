@@ -10,11 +10,13 @@ use azcrate_oci::launcher::{
     PINNED_DISTRIBUTION_IMAGE, STATE_FILE_NAME, STATE_SCHEMA_VERSION, build_run_args,
     build_volume_create_args, probe_order, validate_pinned_image, verify_owned_container,
 };
-use azcrate_oci::oci::sha256_hex;
+use azcrate_oci::oci::{Origin, sha256_hex};
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use thiserror::Error;
+use tracing::warn;
 use uuid::Uuid;
 
 #[derive(Debug, Error)]
@@ -208,6 +210,34 @@ pub fn start_owned(
     Ok(state)
 }
 
+/// Whether `registry` is the backend that `azcrate up` created and recorded under `location`.
+///
+/// Reads the ownership record only; `azcrate serve` never calls a container engine.
+#[must_use]
+pub fn owns_backend(location: &Path, registry: &Origin) -> bool {
+    let state_path = location.join(STATE_FILE_NAME);
+    if !state_path.exists() {
+        return false;
+    }
+    match read_state(&state_path) {
+        Ok(state) => {
+            !state.external_backend
+                && state.registry_port != 0
+                && registry.scheme() == "http"
+                && registry.effective_port() == state.registry_port
+                && (registry.host() == "localhost"
+                    || registry
+                        .host()
+                        .parse::<Ipv4Addr>()
+                        .is_ok_and(|ip| ip.is_loopback()))
+        }
+        Err(err) => {
+            warn!(error = %err, "ignoring unreadable azcrate up record; treating the registry as external");
+            false
+        }
+    }
+}
+
 /// Stops and removes only the proven owned container for `location`.
 ///
 /// Retains the persistent data volume unless `clean == true`. Refuses mismatched
@@ -240,6 +270,13 @@ pub fn stop_owned(location: &Path, clean: bool) -> Result<bool, LauncherError> {
     if clean {
         let _ = run_engine_cmd(state.engine, &["volume", "rm", &state.volume_name]);
         let _ = std::fs::remove_file(&state_path);
+    } else if inspect_container_labels(state.engine, &state.container_id).is_err() {
+        // Another registry may take this port later; it must not be mistaken for ours.
+        let stopped = OwnedState {
+            registry_port: 0,
+            ..state
+        };
+        write_state(&state_path, &stopped)?;
     }
     Ok(true)
 }
@@ -344,4 +381,51 @@ fn write_state(path: &Path, state: &OwnedState) -> Result<(), LauncherError> {
         path: path.display().to_string(),
         detail: e.to_string(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ohno::AppError;
+
+    #[test]
+    fn only_the_recorded_loopback_backend_is_owned() -> Result<(), AppError> {
+        let dir = tempfile::TempDir::new()?;
+        let origin = |raw: &str| Origin::parse(raw);
+        assert!(!owns_backend(dir.path(), &origin("http://127.0.0.1:5000")?));
+
+        let path = dir.path().join(STATE_FILE_NAME);
+        let mut state = OwnedState {
+            schema_version: STATE_SCHEMA_VERSION,
+            owner_id: "owner".to_owned(),
+            engine: EngineKind::Podman,
+            context: "ctx".to_owned(),
+            image_ref: PINNED_DISTRIBUTION_IMAGE.to_owned(),
+            container_id: "container".to_owned(),
+            container_name: "name".to_owned(),
+            volume_name: "volume".to_owned(),
+            location_hash: "hash".to_owned(),
+            registry_port: 5000,
+            external_backend: false,
+        };
+        write_state(&path, &state)?;
+        for owned in ["http://127.0.0.1:5000", "http://localhost:5000"] {
+            assert!(owns_backend(dir.path(), &origin(owned)?), "{owned}");
+        }
+        for other in [
+            "http://127.0.0.1:5001",
+            "https://127.0.0.1:5000",
+            "http://192.0.2.10:5000",
+            "http://distribution:5000",
+        ] {
+            assert!(!owns_backend(dir.path(), &origin(other)?), "{other}");
+        }
+
+        state.external_backend = true;
+        write_state(&path, &state)?;
+        assert!(!owns_backend(dir.path(), &origin("http://127.0.0.1:5000")?));
+        std::fs::write(&path, "not json")?;
+        assert!(!owns_backend(dir.path(), &origin("http://127.0.0.1:5000")?));
+        Ok(())
+    }
 }

@@ -242,6 +242,7 @@ jobs:
           cleanup() {
             for pid in "${PIDS[@]}"; do kill "${pid}" 2>/dev/null || true; done
             docker rm -f ci-mirror >/dev/null 2>&1 || true
+            "${BIN}" down --location "${W}/up" --clean >/dev/null 2>&1 || true
             docker compose -p azcrate-ci down -v >/dev/null 2>&1 || true
           }
           trap cleanup EXIT
@@ -269,10 +270,10 @@ jobs:
           PIDS+=("$!")
           wait_for http://127.0.0.1:10010/healthz
 
-          AZCRATE_ALLOW_HOST=registry.example.com serve clients-https 10060 10061 \
+          AZCRATE_ALLOW_UPSTREAM_DELETES=true AZCRATE_ALLOW_HOST=registry.example.com serve clients-https 10060 10061 \
             --registry http://127.0.0.1:5000 --location "${W}/data" --tls-host example.azurecr.io
           AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010 serve clients-http 10062 10063 \
-            --registry http://127.0.0.1:5000 --in-memory --allow-insecure-http
+            --registry http://127.0.0.1:5000 --in-memory --allow-insecure-http --allow-upstream-deletes
           CA="${W}/data/azcrate-ca.pem"
           TLS=127.0.0.1:10060
           HTTP=127.0.0.1:10062
@@ -332,6 +333,24 @@ jobs:
           wait_for http://127.0.0.1:5002/v2/
           serve clients-mirror 10064 10065 --registry http://127.0.0.1:5002 --in-memory --allow-insecure-http
           docker pull -q "127.0.0.1:10064/${REPO}/podman@${DIGEST}"
+
+          echo '--- Deletes stay away from the upstream by default'
+          serve clients-default 10066 10067 --registry http://127.0.0.1:5000 --in-memory --allow-insecure-http
+          expect 405 -X DELETE "http://127.0.0.1:10066/v2/${REPO}/podman/manifests/${DIGEST}"
+          grep -F -- '--allow-upstream-deletes' "${W}/reply"
+          if "${CRANE}" delete "127.0.0.1:10066/${REPO}/podman@${DIGEST}"; then echo "delete was not refused"; exit 1; fi
+          expect 200 -H 'Accept: */*' "http://127.0.0.1:5000/v2/${REPO}/podman/manifests/${DIGEST}"
+
+          echo '--- A backend from azcrate up needs no setting'
+          ORIGIN="$("${BIN}" up --engine docker --location "${W}/up" | grep -oE 'http://127\.0\.0\.1:[1-9][0-9]*')"
+          wait_for "${ORIGIN}/v2/"
+          serve clients-up 10068 10069 --registry "${ORIGIN}" --location "${W}/up" --allow-insecure-http
+          "${CRANE}" copy "${HTTP}/${REPO}/podman:1" 127.0.0.1:10068/demo/up:1
+          "${CRANE}" delete "127.0.0.1:10068/demo/up@${DIGEST}"
+          "${BIN}" down --location "${W}/up"
+          grep -E '"registry_port": 0\b' "${W}/up/azcrate-managed.json"
+          "${BIN}" up --engine docker --location "${W}/up" | grep -E 'http://127\.0\.0\.1:[1-9]'
+
 
           expect 202 -X DELETE -H 'x-azuniverse-ui: 1' "${EXPLORE}/v2/${REPO}/podman/manifests/${DIGEST}"
 

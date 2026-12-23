@@ -84,6 +84,12 @@ For any other name, start Azcrate with `--allow-host registry.example.com`. Repe
 
 Requests with an `Origin` header come from web pages. Azcrate accepts them from its own address and from names you configured. To use a registry browser on `http://localhost:8080`, add `--allow-host localhost`; every web page on `localhost` can then use the registry. Registry clients and the Azure SDKs do not send `Origin`.
 
+### Deletes
+
+Azcrate keeps no content of its own: everything lives in the registry you name with `--registry`. By default it does not pass deletes on to that registry, so a delete against Azcrate cannot remove content from a shared or real one. Clients get `405 UNSUPPORTED` with the setting to use.
+
+If the registry is yours to change, start Azcrate with `--allow-upstream-deletes` or set `AZCRATE_ALLOW_UPSTREAM_DELETES=true`. You do not need this for a backend started with `azcrate up` when `azcrate serve` uses the same `--location` and the `http://127.0.0.1:<port>` address that `up` printed. Pushes always go through, including one that moves a tag.
+
 ## Interoperability with Azuniverse
 
 Azcrate is part of the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.0`) and composes with the rest of the family over standard Azure/OCI protocols:
