@@ -12,7 +12,7 @@ Upgrade if you use Azcrate with large images, many images or many requests at on
 
 - **One slow or silent HTTPS client no longer holds up everyone else.** New connections had to wait up to 10 seconds for it.
 - **A log that nobody reads no longer stops Azcrate.** This happened when a script started it with a pipe for standard error and never read it. Lines that nobody takes are now dropped, and the log says how many.
-- **On Windows, a refused upload gets the `403` that names the setting to add.** Before, the client could get a dropped connection instead.
+- **On Windows, a refused upload of up to 1 MiB gets the `403` that names the setting to add.** Before, the client could get a dropped connection instead. That can still happen with larger ones.
 - **Slow uploads of large layers no longer fail after 30 seconds.** `--upstream-timeout-secs` now counts only time in which nothing moves. An upload that keeps sending can take as long as it needs; a stalled one still gets `504`. (#17)
 - **More than 256 requests at once no longer get `503`.** There is no limit unless you set `--max-concurrent`. (#18)
 - **ACR lists no longer stop early.** `/acr/v1/_catalog` stopped after 100 pages of the upstream registry, and `_tags` and `_manifests` after the first page of tags, so existing repositories and tags could look missing. If a page, a tag or a manifest can't be read, Azcrate now answers with an error that names it instead of a shorter list. `_manifests` still lists only manifests that have a tag. (#19)
