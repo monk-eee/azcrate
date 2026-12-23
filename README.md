@@ -20,7 +20,7 @@ Azcrate delegates content-addressed storage, upload sessions, and garbage collec
 
 ## Status
 
-**[`v0.1.3`](https://github.com/monk-eee/azcrate/releases/tag/v0.1.3) published (`azcrate-oci` and `azcrate` on [crates.io](https://crates.io/crates/azcrate), Homebrew `monk-eee/tap/azcrate`, multi-arch `ghcr.io/monk-eee/azcrate:0.1.3`, and 6 signed native binaries on GitHub Releases).**
+**[`v0.1.4`](https://github.com/monk-eee/azcrate/releases/tag/v0.1.4) published (`azcrate-oci` and `azcrate` on [crates.io](https://crates.io/crates/azcrate), Homebrew `monk-eee/tap/azcrate`, multi-arch `ghcr.io/monk-eee/azcrate:0.1.4`, and 6 signed native binaries on GitHub Releases).**
 
 - **Control experiment verified**: CNCF Distribution `3.0.0` (`docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e`) passed live ORAS `v1.2.3` push, tag-to-digest resolution, tag move + immutable old-digest pull, nested repositories, and negative checks. See the [control experiment report](docs/control-experiment.md).
 - **Streaming OCI Distribution v2 facade**: Zero full-layer buffering between Axum and Hyper on `arty` workers. Measured **2–3 MiB RSS delta** while streaming a 256 MiB layer (budget: `< 64 MiB`). Preserves raw paths, opaque upload query state, `Range` (`206`/`416`), `ETag`, `Docker-Content-Digest`, `HEAD` semantics, and negotiated media types; strips hop-by-hop headers and client credentials; rewrites only backend-owned `Location`/`Link` URLs.
@@ -59,7 +59,7 @@ Or run the multi-arch distroless container from GHCR against an existing Distrib
 
 ```sh
 docker run --rm -p 127.0.0.1:10060:10060 -p 127.0.0.1:10061:10061 \
-  ghcr.io/monk-eee/azcrate:0.1.3 \
+  ghcr.io/monk-eee/azcrate:0.1.4 \
   serve --registry http://host.docker.internal:5000 --bind 0.0.0.0 --allow-insecure-http
 ```
 
@@ -107,9 +107,13 @@ Azcrate keeps no content of its own: everything lives in the registry you name w
 
 If the registry is yours to change, start Azcrate with `--allow-upstream-deletes` or set `AZCRATE_ALLOW_UPSTREAM_DELETES=true`. `azcrate up` prints a serve command that includes the flag, because it just created that registry for you. Pushes always go through, including one that moves a tag.
 
+### Many requests at once
+
+Azcrate does not limit how many requests run at once, but the operating system limits open files, and each connection counts as one. At that limit new connections fail, clients can get `502`, and Azcrate's log says `Too many open files`. On Linux and macOS, see the limit with `ulimit -n` and raise it in the shell that starts Azcrate, for example `ulimit -n 4096`. For a container, use `docker run --ulimit nofile=4096`. To refuse extra requests with `503` instead, set `--max-concurrent`.
+
 ## Interoperability with Azuniverse
 
-Azcrate is part of the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.4`) and composes with the rest of the family over standard Azure/OCI protocols:
+Azcrate is part of the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.6`) and composes with the rest of the family over standard Azure/OCI protocols:
 
 - **Entra ID RS256 OAuth + reader/writer RBAC with [Azguard](https://github.com/monk-eee/azguard):** Point Azcrate at Azguard's live JWKS URL so OCI/ACR clients authenticate with RS256 tokens and auto-refresh across key rotations without restarts:
 
@@ -129,18 +133,18 @@ azcrate serve \
 
 | Product | Azure service | Default ports | Latest |
 | --- | --- | --- | --- |
-| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.3.4` |
-| **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.5.2` |
-| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.0` |
-| **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.1.2` |
-| **[Azguard](https://github.com/monk-eee/azguard)** | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.1.3` |
-| **Azcrate** *(this repo)* | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.3` |
+| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.3.6` |
+| **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.5.3` |
+| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.3` |
+| **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.1.4` |
+| **[Azguard](https://github.com/monk-eee/azguard)** | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.2.1` |
+| **Azcrate** *(this repo)* | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.4` |
 
 ## Use in CI (GitHub Actions & Azure DevOps)
 
 ### GitHub Actions
 
-Pair the pinned CNCF Distribution `3.0.0` service with `ghcr.io/monk-eee/azcrate:0.1.3` (its default `CMD` targets `http://distribution:5000`):
+Pair the pinned CNCF Distribution `3.0.0` service with `ghcr.io/monk-eee/azcrate:0.1.4` (its default `CMD` targets `http://distribution:5000`):
 
 ```yaml
 jobs:
@@ -150,7 +154,7 @@ jobs:
       distribution:
         image: registry:3.0.0
       azcrate:
-        image: ghcr.io/monk-eee/azcrate:0.1.3
+        image: ghcr.io/monk-eee/azcrate:0.1.4
         ports:
           - 10060:10060
           - 10061:10061
@@ -180,7 +184,7 @@ resources:
     - container: distribution
       image: registry:3.0.0
     - container: azcrate
-      image: ghcr.io/monk-eee/azcrate:0.1.3
+      image: ghcr.io/monk-eee/azcrate:0.1.4
       ports:
         - 10060:10060
         - 10061:10061
@@ -213,7 +217,7 @@ Every port can be overridden via CLI flags (`--port`, `--admin-port`). Tests alw
 | Crate | Responsibility |
 | --- | --- |
 | [`azcrate-oci`](crates/azcrate-oci/README.md) | Transport-independent (`axum`/`tokio`-free), zero-`unsafe` OCI/ACR protocol contracts, URL rewriting, seed schema, access classification, and container ownership validation |
-| [`azcrate`](crates/azcrate/README.md) | Streaming OCI/ACR facade binary and library on `azuniverse-* =0.3.4` (`arty`, ring-only TLS, faults, identity, bounded seeding, and optional `up`/`down` launcher) |
+| [`azcrate`](crates/azcrate/README.md) | Streaming OCI/ACR facade binary and library on `azuniverse-* =0.3.6` (`arty`, ring-only TLS, faults, identity, bounded seeding, and optional `up`/`down` launcher) |
 
 ## Run checks locally
 

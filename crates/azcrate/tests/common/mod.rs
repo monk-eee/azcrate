@@ -25,10 +25,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 
 /// 256 MiB streaming test layer size (`256 * 1024 * 1024`).
 pub const LARGE_STREAM_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 const LARGE_STREAM_CHUNK_BYTES: usize = 256 * 1024;
+/// Digest of `{}`, the OCI empty config.
+const EMPTY_DIGEST: &str =
+    "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
 pub const LARGE_STREAM_REPO: &str = "perf/large";
 pub const LARGE_STREAM_DIGEST: &str =
     "sha256:d4e0d5a6082e9536f1ff4fbc69855d8b3e458328f27af8d72cb104d8e81b5bc2";
@@ -38,6 +42,37 @@ struct StoredManifest {
     bytes: Bytes,
     media_type: String,
     digest: String,
+}
+
+/// How a real registry orders and continues a name list.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ListStyle {
+    /// Sorted by bytes; continues after `last`.
+    #[default]
+    ByName,
+    /// Distribution's catalogue: `a/b` comes before `a-b`; continues after `last`.
+    ByPath,
+    /// Distribution 2.8 tags: storage order, always everything.
+    Unsorted,
+    /// Harbor's catalogue without `n`: sorted, always everything.
+    Everything,
+    /// Distribution 3.0.0 tags: skips one name too many if `last` does not exist.
+    SkipsAfterDeleted,
+    /// Quay's catalogue: storage order, continues only with its own tokens.
+    OwnTokens,
+}
+
+/// Lets a test decide when manifest pushes are stored. They are never answered.
+#[derive(Clone, Default)]
+pub struct HeldPush {
+    pub arrived: Arc<Notify>,
+    pub store: Arc<Notify>,
+    pub stored: Arc<Notify>,
+}
+
+/// An order that is neither ascending nor descending.
+fn storage_order(name: &str) -> String {
+    name.chars().rev().collect()
 }
 
 #[derive(Default)]
@@ -54,6 +89,15 @@ struct RegistryData {
     leaked_credentials: Vec<String>,
     /// `METHOD path` of every request except the readiness probe (`GET /v2/`).
     requests: Vec<String>,
+    /// Splits the catalogue and tag lists into pages of this size.
+    page_size: Option<usize>,
+    /// Makes every next-page link point at the first page.
+    repeat_pages: bool,
+    catalogue: ListStyle,
+    tag_lists: ListStyle,
+    held_push: Option<HeldPush>,
+    /// Answers 503 for manifest requests with this reference.
+    failing_reference: Option<String>,
 }
 
 struct BackendState {
@@ -106,6 +150,70 @@ impl MockOciBackend {
             .unwrap_or_default()
     }
 
+    /// Adds one small manifest under each `repo:tag`, without going through the facade.
+    pub fn add_tags(&self, tags: impl IntoIterator<Item = (String, String)>) {
+        if let Ok(mut data) = self.state.data.lock() {
+            for (repo, tag) in tags {
+                let bytes = Bytes::from(format!(
+                    r#"{{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{{"mediaType":"application/vnd.oci.empty.v1+json","digest":"{EMPTY_DIGEST}","size":2}},"layers":[],"annotations":{{"tag":"{tag}"}}}}"#
+                ));
+                let manifest = StoredManifest {
+                    digest: sha256_digest(&bytes),
+                    media_type: "application/vnd.oci.image.manifest.v1+json".to_owned(),
+                    bytes,
+                };
+                let stored = data.manifests.entry(repo.clone()).or_default();
+                stored.insert(manifest.digest.clone(), manifest.clone());
+                stored.insert(tag.clone(), manifest);
+                data.tags.entry(repo).or_default().insert(tag);
+            }
+        }
+    }
+
+    pub fn split_lists(&self, page_size: usize, repeat_pages: bool) {
+        if let Ok(mut data) = self.state.data.lock() {
+            data.page_size = Some(page_size);
+            data.repeat_pages = repeat_pages;
+        }
+    }
+
+    pub fn list_like(&self, catalogue: ListStyle, tag_lists: ListStyle) {
+        if let Ok(mut data) = self.state.data.lock() {
+            data.catalogue = catalogue;
+            data.tag_lists = tag_lists;
+        }
+    }
+
+    /// Deletes a tag, or a whole repository when `tag` is `None`.
+    pub fn remove(&self, repo: &str, tag: Option<&str>) {
+        if let Ok(mut data) = self.state.data.lock() {
+            if let Some(tag) = tag {
+                data.tags.entry(repo.to_owned()).or_default().remove(tag);
+                data.manifests
+                    .entry(repo.to_owned())
+                    .or_default()
+                    .remove(tag);
+            } else {
+                data.tags.remove(repo);
+                data.manifests.remove(repo);
+            }
+        }
+    }
+
+    pub fn hold_pushes(&self) -> HeldPush {
+        let held = HeldPush::default();
+        if let Ok(mut data) = self.state.data.lock() {
+            data.held_push = Some(held.clone());
+        }
+        held
+    }
+
+    pub fn fail_reference(&self, reference: &str) {
+        if let Ok(mut data) = self.state.data.lock() {
+            data.failing_reference = Some(reference.to_owned());
+        }
+    }
+
     /// Returns and clears the requests that reached this backend, without readiness probes.
     pub fn take_requests(&self) -> Vec<String> {
         self.state
@@ -119,6 +227,62 @@ impl MockOciBackend {
         self.shutdown.trigger();
         let _ = self.task.await;
     }
+}
+
+/// Answers one page of a name list, with a `Link` to the next one if there is more.
+fn name_list(
+    data: &RegistryData,
+    style: ListStyle,
+    path: &str,
+    query: &str,
+    key: &str,
+    mut names: Vec<String>,
+) -> Response<Body> {
+    let cursor = match style {
+        ListStyle::OwnTokens => "token",
+        ListStyle::Unsorted | ListStyle::Everything => "none",
+        _ => "last",
+    };
+    let last = query_param(query, cursor)
+        .unwrap_or_default()
+        .replace("%2F", "/")
+        .replace("%2D", "-");
+    match style {
+        ListStyle::ByPath => names.sort_by_key(|name| name.replace('/', "\0")),
+        ListStyle::Unsorted | ListStyle::OwnTokens => {
+            names.sort_by_key(|name| storage_order(name));
+        }
+        _ => names.sort(),
+    }
+    if !last.is_empty() {
+        let start = match style {
+            ListStyle::ByPath => {
+                names.partition_point(|n| n.replace('/', "\0") <= last.replace('/', "\0"))
+            }
+            ListStyle::OwnTokens => {
+                names.partition_point(|n| storage_order(n) <= storage_order(&last))
+            }
+            ListStyle::SkipsAfterDeleted => names.partition_point(|n| *n < last) + 1,
+            _ => names.partition_point(|n| *n <= last),
+        };
+        names.drain(..start.min(names.len()));
+    }
+    let size = match style {
+        ListStyle::Unsorted | ListStyle::Everything => usize::MAX,
+        _ => data.page_size.unwrap_or(usize::MAX),
+    };
+    let more = names.len() > size;
+    names.truncate(size);
+    let link = more.then(|| match names.last() {
+        Some(name) if !data.repeat_pages => format!("<{path}?{cursor}={name}>; rel=\"next\""),
+        _ => format!("<{path}>; rel=\"next\""),
+    });
+    let mut resp = (StatusCode::OK, Json(json!({ key: names }))).into_response();
+    add_v2_header(resp.headers_mut());
+    if let Some(Ok(link)) = link.map(|l| HeaderValue::from_str(&l)) {
+        resp.headers_mut().insert(header::LINK, link);
+    }
+    resp
 }
 
 async fn handle_backend(
@@ -169,14 +333,11 @@ async fn handle_backend(
     }
 
     if path == "/v2/_catalog" && method == Method::GET {
-        let repos: Vec<String> = state
-            .data
-            .lock()
-            .map(|d| d.manifests.keys().cloned().collect())
-            .unwrap_or_default();
-        let mut resp = (StatusCode::OK, Json(json!({ "repositories": repos }))).into_response();
-        add_v2_header(resp.headers_mut());
-        return resp;
+        let Ok(data) = state.data.lock() else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let repos = data.manifests.keys().cloned().collect();
+        return name_list(&data, data.catalogue, &path, &query, "repositories", repos);
     }
 
     let Some(rest) = path.strip_prefix("/v2/") else {
@@ -193,11 +354,8 @@ async fn handle_backend(
         let Some(tags) = data.tags.get(repo) else {
             return oci_err(StatusCode::NOT_FOUND, "NAME_UNKNOWN", "repository unknown");
         };
-        let list: Vec<String> = tags.iter().cloned().collect();
-        let mut resp =
-            (StatusCode::OK, Json(json!({ "name": repo, "tags": list }))).into_response();
-        add_v2_header(resp.headers_mut());
-        return resp;
+        let tags = tags.iter().cloned().collect();
+        return name_list(&data, data.tag_lists, &path, &query, "tags", tags);
     }
 
     // POST /v2/{name}/blobs/uploads/
@@ -332,6 +490,13 @@ async fn handle_backend(
 
     // HEAD / GET / PUT / DELETE /v2/{name}/manifests/{reference}
     if let Some((repo, reference)) = rest.rsplit_once("/manifests/") {
+        let failing = state
+            .data
+            .lock()
+            .is_ok_and(|d| d.failing_reference.as_deref() == Some(reference));
+        if failing {
+            return oci_err(StatusCode::SERVICE_UNAVAILABLE, "UNAVAILABLE", "try later");
+        }
         if method == Method::PUT {
             let media_type = headers
                 .get(header::CONTENT_TYPE)
@@ -350,6 +515,11 @@ async fn handle_backend(
                     "manifest digest mismatch",
                 );
             }
+            let held = state.data.lock().ok().and_then(|d| d.held_push.clone());
+            if let Some(held) = &held {
+                held.arrived.notify_one();
+                held.store.notified().await;
+            }
             let stored = StoredManifest {
                 bytes: body_bytes,
                 media_type,
@@ -365,6 +535,10 @@ async fn handle_backend(
                         .or_default()
                         .insert(reference.to_owned());
                 }
+            }
+            if let Some(held) = held {
+                held.stored.notify_one();
+                std::future::pending::<()>().await;
             }
             let mut resp = StatusCode::CREATED.into_response();
             add_v2_header(resp.headers_mut());

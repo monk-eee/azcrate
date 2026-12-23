@@ -129,6 +129,39 @@ fn every_operation() -> Vec<(&'static str, String)> {
 }
 
 #[test]
+fn a_refused_upload_still_gets_its_answer() -> Result<(), AppError> {
+    block_on_with(&BootOptions::new("guard-body"), |_| async {
+        let backend = common::MockOciBackend::start().await?;
+        let server = start_server(
+            ServerOptions::ephemeral_http(backend.origin.clone()),
+            Shutdown::new(),
+        )
+        .await?;
+        let body = vec![b'x'; 512 * 1024];
+        let head = format!(
+            "PUT /v2/demo/app/manifests/1.0.0 HTTP/1.1\r\nHost: registry.example.com\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        // Whether an unread body breaks the connection depends on timing.
+        for _ in 0..20 {
+            let mut stream = TcpStream::connect(server.data_addr).await?;
+            stream.write_all(head.as_bytes()).await?;
+            stream.write_all(&body).await?;
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).await?;
+            assert!(reply.starts_with("HTTP/1.1 403 "), "{reply}");
+            assert!(reply.contains("--allow-host"), "{reply}");
+        }
+        assert_eq!(backend.take_requests(), Vec::<String>::new());
+
+        server.stop().await;
+        backend.stop().await;
+        Ok::<(), AppError>(())
+    })?
+}
+
+#[test]
 fn other_websites_are_refused_and_never_reach_the_upstream() -> Result<(), AppError> {
     block_on_with(&BootOptions::new("guard-refused"), |_| async {
         let backend = common::MockOciBackend::start().await?;

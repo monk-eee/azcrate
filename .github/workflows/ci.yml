@@ -106,6 +106,16 @@ jobs:
         env:
           AZCRATE_LIVE_REGISTRY: http://127.0.0.1:5000
         run: cargo test --locked -p azcrate --test oci_conformance live_distribution_backend_and_facade_conformance_when_configured -- --nocapture
+      - name: List every tag and repository of Distribution 2.8.3 and 3.0.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name ci-registry-2 -p 127.0.0.1:5003:5000 -e REGISTRY_STORAGE_DELETE_ENABLED=true \
+            docker.io/library/registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 >/dev/null
+          trap 'docker rm -f ci-registry-2 >/dev/null' EXIT
+          curl -fsS --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:5003/v2/
+          AZCRATE_LIVE_LISTS=http://127.0.0.1:5003,http://127.0.0.1:5000 \
+            cargo test --locked -p azcrate --test acr_lists live_registries -- --nocapture
       - name: Run live ORAS push/resolve/move-tag/pull-old-digest through Azcrate HTTPS facade
         shell: bash
         run: |
@@ -303,7 +313,7 @@ jobs:
           expect 403 -H 'Host: other.example.com' http://127.0.0.1:10061/status
           expect 403 -H 'Origin: https://other.example.com' http://127.0.0.1:10061/requests
 
-          echo '--- Podman push, pull and delete'
+          echo '--- Podman push and pull, Skopeo copy and delete'
           mkdir -p "${W}/certs" "${W}/img"
           cp "${CA}" "${W}/certs/ca.crt"
           echo "podman-${GITHUB_RUN_ID}" > "${W}/img/hello.txt"
@@ -313,6 +323,10 @@ jobs:
           podman push --cert-dir "${W}/certs" "${IMG}"
           podman rmi -f "${IMG}" >/dev/null
           podman pull --cert-dir "${W}/certs" "${IMG}"
+          COPY="docker://${TLS}/${REPO}/skopeo:1"
+          skopeo copy --src-cert-dir "${W}/certs" --dest-cert-dir "${W}/certs" "docker://${IMG}" "${COPY}"
+          skopeo delete --cert-dir "${W}/certs" "${COPY}"
+          if skopeo inspect --cert-dir "${W}/certs" "${COPY}"; then echo "skopeo delete had no effect"; exit 1; fi
 
           echo '--- containerd pull'
           sudo ctr images pull --plain-http "${HTTP}/${REPO}/podman:1"
@@ -354,6 +368,24 @@ jobs:
           grep -F -- '--allow-upstream-deletes' "${W}/reply"
           if "${CRANE}" delete "127.0.0.1:10066/${REPO}/podman@${DIGEST}"; then echo "delete was not refused"; exit 1; fi
           "${CRANE}" manifest "127.0.0.1:5000/${REPO}/podman@${DIGEST}" >/dev/null
+
+          echo '--- The log names the reason when open files run out'
+          serve clients-files 10070 10071 --registry http://127.0.0.1:5000 --in-memory --allow-insecure-http
+          python3 - "${PIDS[-1]}" <<'PYTHON'
+          import http.client, os, subprocess, sys
+          pid = sys.argv[1]
+          clients = [http.client.HTTPConnection("127.0.0.1", 10070) for _ in range(20)]
+          for client in clients:
+              client.connect()
+              client.request("GET", "/unknown")
+              client.getresponse().read()
+          used = len(os.listdir(f"/proc/{pid}/fd"))
+          subprocess.run(["prlimit", "--pid", pid, f"--nofile={used}:{used}"], check=True)
+          for client in clients:
+              client.request("GET", "/v2/_catalog")
+          print("statuses", sorted({client.getresponse().status for client in clients}))
+          PYTHON
+          grep -m1 -F 'Too many open files' "${RECEIPTS}/clients-files.log"
 
           echo '--- azcrate up prints a working serve command, also after its port changed'
           up() { "${BIN}" up --engine docker --location "${W}/up"; }

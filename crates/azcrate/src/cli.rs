@@ -22,7 +22,7 @@ use azuniverse_identity::{
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
 use azuniverse_runtime::{
     AdminAccessArgs, AllowedHost, ConformanceCommand, RuntimeArgs, RuntimeDefaults, Shutdown,
-    WebOrigin, admin_get, init_logging, shutdown_on_signal, validate_bind_safety,
+    WebOrigin, admin_get, init_logging, print_error, shutdown_on_signal, validate_bind_safety,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ohno::{AppError, IntoAppError as _};
@@ -168,10 +168,12 @@ struct ServeCmd {
     /// Accepted JWT audience(s) for `--auth jwks` (repeatable).
     #[arg(long = "audience", value_name = "AUDIENCE")]
     audiences: Vec<String>,
-    /// Maximum concurrent in-flight requests.
-    #[arg(long, default_value_t = crate::registry::DEFAULT_MAX_CONCURRENT_REQUESTS)]
-    max_concurrent: usize,
-    /// Upstream response header timeout in seconds.
+    /// Answer `503` when more than this many requests wait for a response at once. No limit
+    /// unless set.
+    #[arg(long, value_name = "REQUESTS")]
+    max_concurrent: Option<usize>,
+    /// Seconds without progress before an upstream request fails with `504`. Time spent
+    /// sending an upload does not count while data keeps moving.
     #[arg(long, default_value_t = 30)]
     upstream_timeout_secs: u64,
     /// Gracefully stop when standard input closes.
@@ -217,7 +219,7 @@ pub fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {err}");
+            print_error(format_args!("error: {err}"));
             ExitCode::FAILURE
         }
     }
@@ -425,7 +427,9 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
             faults,
             clock,
             test_clock,
-            max_concurrent_requests: cmd.max_concurrent,
+            max_concurrent_requests: cmd
+                .max_concurrent
+                .unwrap_or(crate::registry::DEFAULT_MAX_CONCURRENT_REQUESTS),
             header_timeout: Duration::from_secs(cmd.upstream_timeout_secs.max(1)),
             host_admin_url,
         };

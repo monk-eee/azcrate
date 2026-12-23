@@ -7,6 +7,7 @@ pub mod cli;
 pub mod conformance;
 pub mod host_reg;
 pub mod launcher_exec;
+pub mod manifest_listings;
 pub mod metrics;
 pub mod oci_client;
 pub mod registry;
@@ -17,12 +18,13 @@ pub mod upstream;
 
 use crate::access::{AccessPolicy, admin_extension_routes};
 use crate::host_reg::HostRegistration;
+use crate::manifest_listings::ManifestListings;
 use crate::metrics::RegistryMetrics;
 use crate::oci_client::OciClient;
 use crate::registry::{DEFAULT_MAX_CONCURRENT_REQUESTS, ProxyState, dispatch};
 use crate::request_guard::RequestGuard;
 use crate::seed_runner::apply_seed_file;
-use crate::tls::{TlsListener, prepare_tls};
+use crate::tls::prepare_tls;
 use crate::upstream::{DEFAULT_HEADER_TIMEOUT, UpstreamClient};
 use axum::Router;
 use azcrate_oci::oci::Origin;
@@ -31,8 +33,8 @@ use azuniverse_clock::{Clock, SystemClock, TestClock};
 use azuniverse_faults::Faults;
 use azuniverse_runtime::exec::{spawn, spawn_blocking};
 use azuniverse_runtime::{
-    Admin, AdminAccess, AllowedHost, HealthRegistry, HealthStatus, Readiness, Shutdown, WebOrigin,
-    bind_admin, serve_admin, serve_arty,
+    Admin, AdminAccess, AllowedHost, HealthRegistry, HealthStatus, Readiness, Shutdown,
+    TlsListener, WebOrigin, bind_admin, serve_admin, serve_arty,
 };
 use azuniverse_tls::Settings as TlsSettings;
 use ohno::{AppError, IntoAppError as _};
@@ -90,9 +92,9 @@ pub struct ServerOptions {
     pub clock: Arc<dyn Clock>,
     /// Optional `TestClock` exposed on `/clock/*` admin routes.
     pub test_clock: Option<Arc<TestClock>>,
-    /// Maximum concurrent in-flight requests.
+    /// Maximum requests waiting for a response at once; more get `503`. Unlimited by default.
     pub max_concurrent_requests: usize,
-    /// Upstream header timeout.
+    /// How long an upstream request may go without progress before its response starts.
     pub header_timeout: Duration,
     /// Optional loopback `azuniverse` host admin URL (`AZUNIVERSE_ADMIN_URL`) for opt-in discovery registration.
     pub host_admin_url: Option<String>,
@@ -335,7 +337,12 @@ pub async fn start_server(
         faults: options.faults,
         clock: Arc::clone(&options.clock),
         metrics: Arc::clone(&metrics),
-        concurrency: Arc::new(Semaphore::new(options.max_concurrent_requests.max(1))),
+        manifest_listings: ManifestListings::default(),
+        concurrency: Arc::new(Semaphore::new(
+            options
+                .max_concurrent_requests
+                .clamp(1, Semaphore::MAX_PERMITS),
+        )),
     });
     let data_router = Router::new().fallback(dispatch).with_state(proxy_state);
 
