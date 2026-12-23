@@ -325,7 +325,12 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
     )
     .into_app_err("unsafe bind configuration")?;
 
-    let _ = init_logging(&runtime.log);
+    init_logging(&runtime.log).map_err(|error| {
+        AppError::new(match &runtime.log.file {
+            Some(path) => format!("--log-file {}: {error}", path.display()),
+            None => error.to_string(),
+        })
+    })?;
     if !runtime.seismograph_monitor {
         disable_seismograph_recording();
     }
