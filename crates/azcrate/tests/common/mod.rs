@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 
 /// 256 MiB streaming test layer size (`256 * 1024 * 1024`).
 pub const LARGE_STREAM_TOTAL_BYTES: usize = 256 * 1024 * 1024;
@@ -61,6 +62,14 @@ pub enum ListStyle {
     OwnTokens,
 }
 
+/// Lets a test decide when manifest pushes are stored. They are never answered.
+#[derive(Clone, Default)]
+pub struct HeldPush {
+    pub arrived: Arc<Notify>,
+    pub store: Arc<Notify>,
+    pub stored: Arc<Notify>,
+}
+
 /// An order that is neither ascending nor descending.
 fn storage_order(name: &str) -> String {
     name.chars().rev().collect()
@@ -86,6 +95,7 @@ struct RegistryData {
     repeat_pages: bool,
     catalogue: ListStyle,
     tag_lists: ListStyle,
+    held_push: Option<HeldPush>,
     /// Answers 503 for manifest requests with this reference.
     failing_reference: Option<String>,
 }
@@ -188,6 +198,14 @@ impl MockOciBackend {
                 data.manifests.remove(repo);
             }
         }
+    }
+
+    pub fn hold_pushes(&self) -> HeldPush {
+        let held = HeldPush::default();
+        if let Ok(mut data) = self.state.data.lock() {
+            data.held_push = Some(held.clone());
+        }
+        held
     }
 
     pub fn fail_reference(&self, reference: &str) {
@@ -497,6 +515,11 @@ async fn handle_backend(
                     "manifest digest mismatch",
                 );
             }
+            let held = state.data.lock().ok().and_then(|d| d.held_push.clone());
+            if let Some(held) = &held {
+                held.arrived.notify_one();
+                held.store.notified().await;
+            }
             let stored = StoredManifest {
                 bytes: body_bytes,
                 media_type,
@@ -512,6 +535,10 @@ async fn handle_backend(
                         .or_default()
                         .insert(reference.to_owned());
                 }
+            }
+            if let Some(held) = held {
+                held.stored.notify_one();
+                std::future::pending::<()>().await;
             }
             let mut resp = StatusCode::CREATED.into_response();
             add_v2_header(resp.headers_mut());

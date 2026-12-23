@@ -157,7 +157,9 @@ fn every_name_is_listed_once_whatever_the_registry_does() -> Result<(), AppError
             ListStyle::SkipsAfterDeleted,
             ListStyle::OwnTokens,
         ] {
-            for (page_size, delete) in [(1, false), (3, false), (100, false), (3, true)] {
+            for (page_size, delete) in
+                [(1, false), (3, false), (100, false), (3, true), (100, true)]
+            {
                 for limit in [1, 2, 4] {
                     // Only tag lists skip names.
                     let catalogue = match style {
@@ -215,6 +217,92 @@ fn every_name_is_listed_once_whatever_the_registry_does() -> Result<(), AppError
                 }
             }
         }
+        Ok::<(), AppError>(())
+    })?
+}
+
+/// Two orders fit what is left after the delete, so the order must not be guessed again.
+#[test]
+fn a_listing_keeps_its_order_when_a_name_is_deleted() -> Result<(), AppError> {
+    block_on_with(&BootOptions::new("acr-lists-order"), |_| async {
+        let backend = common::MockOciBackend::start().await?;
+        let repositories = ["b-a", "b/x", "b-y"];
+        backend.add_tags(repositories.map(|r| (r.to_owned(), "1".to_owned())));
+        backend.list_like(ListStyle::Unsorted, ListStyle::Unsorted);
+        let server = start_server(
+            ServerOptions::ephemeral_http(backend.origin.clone()),
+            Shutdown::new(),
+        )
+        .await?;
+        let client = OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?;
+        for deleted in repositories {
+            backend.add_tags(repositories.map(|r| (r.to_owned(), "1".to_owned())));
+            let mut first = true;
+            let found = read_pages(
+                &client,
+                "/acr/v1/_catalog?n=1",
+                "repositories",
+                async |_| {
+                    if std::mem::take(&mut first) {
+                        backend.remove(deleted, None);
+                    }
+                    Ok(())
+                },
+            )
+            .await?;
+            for name in repositories.iter().filter(|name| **name != deleted) {
+                let times = found.iter().filter(|found| found == name).count();
+                assert_eq!(times, 1, "{name} after deleting {deleted}: {found:?}");
+            }
+        }
+        server.stop().await;
+        backend.stop().await;
+        Ok::<(), AppError>(())
+    })?
+}
+
+#[test]
+fn a_push_counts_even_if_its_client_is_gone() -> Result<(), AppError> {
+    block_on_with(&BootOptions::new("acr-lists-gone"), |_| async {
+        let backend = common::MockOciBackend::start().await?;
+        backend.add_tags((0..20).map(|n| ("demo/many".to_owned(), format!("t{n:02}"))));
+        let server = start_server(
+            ServerOptions::ephemeral_http(backend.origin.clone()),
+            Shutdown::new(),
+        )
+        .await?;
+        let client = OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?;
+        let (_, all) = get(&client, "/acr/v1/demo/many/_manifests?n=1000").await?;
+        let last = all["manifests"].as_array().and_then(|m| m.last()).cloned();
+        let digest = last.and_then(|m| m["digest"].as_str().map(ToOwned::to_owned));
+        let digest = digest.ok_or_else(|| AppError::new("no manifests"))?;
+        let bytes = client.get_manifest("demo/many", &digest, None).await?.bytes;
+
+        let held = backend.hold_pushes();
+        let pusher = OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?;
+        let mut push =
+            Box::pin(pusher.put_manifest("demo/many", "v-pushed", MEDIA_TYPE_OCI_MANIFEST, bytes));
+        tokio::select! {
+            result = &mut push => return Err(AppError::new(format!("answered: {result:?}"))),
+            () = held.arrived.notified() => {}
+        }
+        // The first page is read while the push is on its way, and the client leaves only
+        // after the upstream has stored it.
+        let found = manifest_tags(&client, async || {
+            held.store.notify_one();
+            tokio::select! {
+                result = &mut push => return Err(AppError::new(format!("answered: {result:?}"))),
+                () = held.stored.notified() => {}
+            }
+            drop(push);
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            Ok(())
+        })
+        .await?;
+        assert!(found.contains(&"v-pushed".to_owned()), "{found:?}");
+
+        server.stop().await;
+        backend.stop().await;
         Ok::<(), AppError>(())
     })?
 }

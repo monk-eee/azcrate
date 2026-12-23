@@ -173,11 +173,9 @@ pub async fn dispatch(State(state): State<Arc<ProxyState>>, req: Request<Body>) 
             &request_id,
         )
     } else if path == "/v2" || path == "/v2/" || path.starts_with("/v2/") {
-        let resp = forward(&state, req, interrupt_download).await;
-        if !method.is_safe() && path.contains("/manifests/") {
-            state.manifest_listings.changed();
-        }
-        resp
+        let _change = (!method.is_safe() && path.contains("/manifests/"))
+            .then(|| state.manifest_listings.change());
+        forward(&state, req, interrupt_download).await
     } else {
         error_response(
             StatusCode::NOT_FOUND,

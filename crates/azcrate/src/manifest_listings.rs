@@ -71,10 +71,24 @@ impl ManifestListings {
         Some(id)
     }
 
-    /// Forgets everything after a push or delete.
-    pub(crate) fn changed(&self) {
+    /// Forgets everything now, and again when the returned guard is dropped. Hold it during a
+    /// push or delete: the upstream may carry it out even if the client disconnects.
+    pub(crate) fn change(&self) -> ChangeGuard<'_> {
+        self.forget();
+        ChangeGuard(self)
+    }
+
+    fn forget(&self) {
         let mut kept = self.lock();
         kept.changes += 1;
         kept.listings.clear();
+    }
+}
+
+pub(crate) struct ChangeGuard<'a>(&'a ManifestListings);
+
+impl Drop for ChangeGuard<'_> {
+    fn drop(&mut self) {
+        self.0.forget();
     }
 }

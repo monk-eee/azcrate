@@ -63,12 +63,17 @@ pub async fn handle_acr_request(state: &Arc<ProxyState>, req: Request<Body>) -> 
     };
 
     let (query, api_version) = parse_query(&query_str);
-    let listing = query_str
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("listing="));
+    let own_param = |name: &str| {
+        let mut pairs = query_str.split('&').filter_map(|pair| pair.split_once('='));
+        pairs.find(|(key, _)| *key == name).map(|(_, value)| value)
+    };
+    let listing = own_param("listing");
+    let order = own_param("order").and_then(CatalogueOrder::parse);
 
     let mut resp = match route {
-        AcrRoute::Catalog => handle_catalog(state, &path, &query, api_version.as_deref()).await,
+        AcrRoute::Catalog => {
+            handle_catalog(state, &path, &query, api_version.as_deref(), order).await
+        }
         AcrRoute::TagsList { repository } => {
             handle_tags_list(state, &path, &repository, &query, api_version.as_deref()).await
         }
@@ -98,6 +103,7 @@ async fn handle_catalog(
     path: &str,
     query: &ListQuery,
     api_version: Option<&str>,
+    order: Option<CatalogueOrder>,
 ) -> Response<Body> {
     let limit = match query.validate() {
         Ok(n) => n,
@@ -106,10 +112,11 @@ async fn handle_catalog(
         }
     };
 
-    let (page, next) = match fetch_catalogue_page(state, query.last.as_deref(), limit).await {
-        Ok(page) => page,
-        Err(resp) => return resp,
-    };
+    let (page, next, order) =
+        match fetch_catalogue_page(state, query.last.as_deref(), limit, order).await {
+            Ok(page) => page,
+            Err(resp) => return resp,
+        };
 
     let mut resp = (
         StatusCode::OK,
@@ -117,7 +124,11 @@ async fn handle_catalog(
     )
         .into_response();
     if let Some(last_key) = next {
-        let link = format_acr_next_link(path, &last_key, limit, api_version);
+        let link = with_param(
+            &format_acr_next_link(path, &last_key, limit, api_version),
+            "order",
+            order.as_str(),
+        );
         if let Ok(hv) = HeaderValue::from_str(&link) {
             resp.headers_mut().insert(header::LINK, hv);
         }
@@ -260,7 +271,7 @@ async fn handle_manifests_list(
                 .keep(repository, &by_digest, changes)
         };
         if let Some(id) = id {
-            link = link.replacen('>', &format!("&listing={id}>"), 1);
+            link = with_param(&link, "listing", &id);
         }
         if let Ok(hv) = HeaderValue::from_str(&link) {
             resp.headers_mut().insert(header::LINK, hv);
@@ -351,22 +362,67 @@ async fn fetch_all_names(
 
 const CATALOGUE: &str = "/v2/_catalog";
 
-/// Reads up to `limit` repositories that follow `last`, and the name to continue from if
-/// there are more. Reads only the upstream pages it needs if the upstream continues by name,
-/// and otherwise the whole list.
+/// Who decides the order of a catalogue listing. Azcrate's `Link` carries it from page to page,
+/// so that a listing never changes its order on the way.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CatalogueOrder {
+    /// The upstream continues by name.
+    Upstream,
+    /// Azcrate reads the whole catalogue for each page and sorts it by path.
+    Path,
+}
+
+impl CatalogueOrder {
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "upstream" => Some(Self::Upstream),
+            "path" => Some(Self::Path),
+            _ => None,
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Upstream => "upstream",
+            Self::Path => "path",
+        }
+    }
+}
+
+/// Adds a parameter of our own to the URL in a `Link` value.
+fn with_param(link: &str, name: &str, value: &str) -> String {
+    link.replacen('>', &format!("&{name}={value}>"), 1)
+}
+
+/// Reads up to `limit` repositories that follow `last`, the name to continue from if there are
+/// more, and the order to continue in. Reads only the upstream pages it needs if the upstream
+/// continues by name, and otherwise the whole list.
 async fn fetch_catalogue_page(
     state: &Arc<ProxyState>,
     last: Option<&str>,
     limit: usize,
-) -> Result<(Vec<String>, Option<String>), Response<Body>> {
-    let mut names = match continue_by_name(state, last, limit).await? {
-        Some(names) => names,
-        None => names_after(fetch_all_names(state, CATALOGUE).await?, last),
+    order: Option<CatalogueOrder>,
+) -> Result<(Vec<String>, Option<String>, CatalogueOrder), Response<Body>> {
+    let continued = if order == Some(CatalogueOrder::Path) {
+        None
+    } else {
+        continue_by_name(state, last, limit).await?
+    };
+    let (mut names, order) = match continued {
+        Some(names) => (names, CatalogueOrder::Upstream),
+        None => {
+            let all = fetch_all_names(state, CATALOGUE).await?;
+            if order == Some(CatalogueOrder::Upstream) {
+                (rest_of_upstream_order(all, last), CatalogueOrder::Upstream)
+            } else {
+                (rest_by_path(all, last), CatalogueOrder::Path)
+            }
+        }
     };
     let more = names.len() > limit;
     names.truncate(limit);
     let next = names.last().filter(|_| more).cloned();
-    Ok((names, next))
+    Ok((names, next, order))
 }
 
 /// Asks the upstream for the repositories after `last`, in its own order, until there are more
@@ -428,14 +484,27 @@ fn continues_after(next: &str, names: &[String]) -> bool {
         })
 }
 
-/// The names in a complete list that follow `last`. Keeps Distribution's order by path, where
-/// `a/b` comes before `a-b`, so that a list can go on when it shrinks to a single page; sorts
-/// any other list by name.
-fn names_after(mut names: Vec<String>, last: Option<&str>) -> Vec<String> {
-    let path = |name: &str| name.replace('/', "\0");
-    let by_path = names.is_sorted_by_key(|name| path(name));
-    let by_name = names.is_sorted();
-    if !by_path {
+/// Sorts by path as Distribution does: `a`, `a/b`, `a-b`.
+fn by_path(name: &str) -> String {
+    name.replace('/', "\0")
+}
+
+/// The names in a complete list that follow `last` by path, whatever order the list has.
+fn rest_by_path(mut names: Vec<String>, last: Option<&str>) -> Vec<String> {
+    names.sort_by_key(|name| by_path(name));
+    if let Some(last) = last {
+        names.retain(|name| by_path(name) > by_path(last));
+    }
+    names
+}
+
+/// The rest of a listing that began in the upstream's own order, when what is left of the
+/// catalogue has shrunk to a single page. That order is by path in Distribution and by name in
+/// others.
+fn rest_of_upstream_order(mut names: Vec<String>, last: Option<&str>) -> Vec<String> {
+    let is_by_path = names.is_sorted_by_key(|name| by_path(name));
+    let is_by_name = names.is_sorted();
+    if !is_by_path {
         names.sort();
     }
     let Some(last) = last else {
@@ -446,7 +515,8 @@ fn names_after(mut names: Vec<String>, last: Option<&str>) -> Vec<String> {
     }
     // `last` was deleted. If both orders fit, prefer a repeated name to a missing one.
     names.retain(|name| {
-        (by_path && path(name) > path(last)) || ((by_name || !by_path) && name.as_str() > last)
+        (is_by_path && by_path(name) > by_path(last))
+            || ((is_by_name || !is_by_path) && name.as_str() > last)
     });
     names
 }
