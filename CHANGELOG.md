@@ -6,7 +6,7 @@ All notable changes to Azcrate are documented in this file.
 
 ## [0.1.5] - 2026-12-24
 
-Upgrade if you use `--log-file`. If Azcrate then stops with an error, the path was wrong before too: correct it, or remove the option.
+Upgrade if you use `--log-file`. If Azcrate then stops with an error, it couldn't write that file before either: correct the path, or remove the option.
 
 ### Fixed
 
