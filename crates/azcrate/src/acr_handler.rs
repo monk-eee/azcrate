@@ -5,6 +5,7 @@
 //! timestamps or writable `changeableAttributes`. Unsupported ACR endpoints and
 //! mutating attribute updates return explicit `501 Not Implemented` responses.
 
+use crate::manifest_listings::TagsByDigest;
 use crate::registry::{ProxyState, map_upstream_error};
 use axum::Json;
 use axum::body::Body;
@@ -18,9 +19,10 @@ use azcrate_oci::acr::{
 use azcrate_oci::oci::{
     OciErrorEnvelope, parse_config_platform, parse_manifest_summary, sha256_digest,
 };
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::Deserialize;
-use std::collections::{BTreeMap, HashSet};
+use futures_util::stream::{self, StreamExt as _};
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use serde::{Deserialize, Deserializer};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 const ACCEPT_MANIFESTS: &str = "application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json";
@@ -28,8 +30,18 @@ const ACCEPT_MANIFESTS: &str = "application/vnd.oci.image.manifest.v1+json, appl
 /// One page of `/v2/_catalog` or `/v2/{name}/tags/list`.
 #[derive(Deserialize)]
 struct NamePage {
-    #[serde(default, rename = "repositories", alias = "tags")]
-    names: Option<Vec<String>>,
+    #[serde(
+        default,
+        rename = "repositories",
+        alias = "tags",
+        deserialize_with = "null_as_empty"
+    )]
+    names: Vec<String>,
+}
+
+/// Distribution sends `null` for a repository without tags.
+fn null_as_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    Option::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 /// Dispatches an `/acr/v1/...` request.
@@ -51,6 +63,9 @@ pub async fn handle_acr_request(state: &Arc<ProxyState>, req: Request<Body>) -> 
     };
 
     let (query, api_version) = parse_query(&query_str);
+    let listing = query_str
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("listing="));
 
     let mut resp = match route {
         AcrRoute::Catalog => handle_catalog(state, &path, &query, api_version.as_deref()).await,
@@ -61,7 +76,8 @@ pub async fn handle_acr_request(state: &Arc<ProxyState>, req: Request<Body>) -> 
             handle_tag_properties(state, &repository, &tag).await
         }
         AcrRoute::ManifestsList { repository } => {
-            handle_manifests_list(state, &path, &repository, &query, api_version.as_deref()).await
+            let api_version = api_version.as_deref();
+            handle_manifests_list(state, &path, &repository, &query, api_version, listing).await
         }
         AcrRoute::ManifestProperties { repository, digest } => {
             handle_manifest_properties(state, &repository, &digest).await
@@ -90,11 +106,10 @@ async fn handle_catalog(
         }
     };
 
-    let (page, next) =
-        match fetch_names_page(state, "/v2/_catalog", query.last.as_deref(), limit).await {
-            Ok(page) => page,
-            Err(resp) => return resp,
-        };
+    let (page, next) = match fetch_catalogue_page(state, query.last.as_deref(), limit).await {
+        Ok(page) => page,
+        Err(resp) => return resp,
+    };
 
     let mut resp = (
         StatusCode::OK,
@@ -124,12 +139,12 @@ async fn handle_tags_list(
         }
     };
 
-    let list = format!("/v2/{repository}/tags/list");
-    let (page_names, next) =
-        match fetch_names_page(state, &list, query.last.as_deref(), limit).await {
-            Ok(page) => page,
-            Err(resp) => return resp,
-        };
+    let tags = match fetch_repo_tags(state, repository).await {
+        Ok(tags) => tags,
+        Err(resp) => return resp,
+    };
+
+    let (page_names, next) = paginate_by_key(tags, query.last.as_deref(), limit, String::as_str);
 
     let mut entries = Vec::with_capacity(page_names.len());
     for tag in page_names {
@@ -192,6 +207,7 @@ async fn handle_manifests_list(
     repository: &str,
     query: &ListQuery,
     api_version: Option<&str>,
+    listing: Option<&str>,
 ) -> Response<Body> {
     let limit = match query.validate() {
         Ok(n) => n,
@@ -200,30 +216,24 @@ async fn handle_manifests_list(
         }
     };
 
-    let tags = match fetch_repo_tags(state, repository).await {
-        Ok(t) => t,
-        Err(resp) => return resp,
+    let changes = state.manifest_listings.changes();
+    let kept = listing.and_then(|id| state.manifest_listings.find(id, repository));
+    let is_kept = kept.is_some();
+    let by_digest = match kept {
+        Some(tags) => tags,
+        None => match fetch_tags_by_digest(state, repository).await {
+            Ok(tags) => Arc::new(tags),
+            Err(resp) => return resp,
+        },
     };
 
-    // Map each distinct manifest digest to all tags pointing to it.
-    let mut by_digest: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for tag in tags {
-        match resolve_tag_digest(state, repository, &tag).await {
-            Ok(Some(digest)) => by_digest.entry(digest).or_default().push(tag),
-            Ok(None) => {}
-            Err(resp) => return resp,
-        }
-    }
-
-    let mut digests: Vec<String> = by_digest.keys().cloned().collect();
-    digests.sort();
+    let digests: Vec<String> = by_digest.keys().cloned().collect();
     let (page_digests, next) =
         paginate_by_key(digests, query.last.as_deref(), limit, String::as_str);
 
     let mut manifests = Vec::with_capacity(page_digests.len());
     for digest in page_digests {
-        let mut tag_list = by_digest.remove(&digest).unwrap_or_default();
-        tag_list.sort();
+        let tag_list = by_digest.get(&digest).cloned().unwrap_or_default();
         match fetch_manifest_attributes(state, repository, &digest, tag_list).await {
             Ok(attrs) => manifests.push(attrs),
             Err(resp) if resp.status() == StatusCode::NOT_FOUND => {}
@@ -241,7 +251,17 @@ async fn handle_manifests_list(
     )
         .into_response();
     if let Some(last_key) = next {
-        let link = format_acr_next_link(path, &last_key, limit, api_version);
+        let mut link = format_acr_next_link(path, &last_key, limit, api_version);
+        let id = if is_kept {
+            listing.map(ToOwned::to_owned)
+        } else {
+            state
+                .manifest_listings
+                .keep(repository, &by_digest, changes)
+        };
+        if let Some(id) = id {
+            link = link.replacen('>', &format!("&listing={id}>"), 1);
+        }
         if let Ok(hv) = HeaderValue::from_str(&link) {
             resp.headers_mut().insert(header::LINK, hv);
         }
@@ -284,76 +304,151 @@ async fn handle_manifest_properties(
     }
 }
 
+/// Looks up the manifest behind every tag, a few at a time.
+async fn fetch_tags_by_digest(
+    state: &Arc<ProxyState>,
+    repository: &str,
+) -> Result<TagsByDigest, Response<Body>> {
+    let mut tags = fetch_repo_tags(state, repository).await?;
+    tags.sort();
+    let mut lookups = stream::iter(tags)
+        .map(|tag| async move {
+            let digest = resolve_tag_digest(state, repository, &tag).await?;
+            Ok::<_, Response<Body>>((tag, digest))
+        })
+        .buffered(8);
+    let mut by_digest = TagsByDigest::new();
+    while let Some(lookup) = lookups.next().await {
+        if let (tag, Some(digest)) = lookup? {
+            by_digest.entry(digest).or_default().push(tag);
+        }
+    }
+    Ok(by_digest)
+}
+
+/// Always reads the whole list. Registries can't be trusted to continue a tag list: Distribution
+/// 2.8 ignores `last` and does not sort, and 3.0 skips a tag if the one in `last` was deleted.
 async fn fetch_repo_tags(
     state: &Arc<ProxyState>,
     repository: &str,
 ) -> Result<Vec<String>, Response<Body>> {
-    fetch_all_names(state, format!("/v2/{repository}/tags/list")).await
+    fetch_all_names(state, &format!("/v2/{repository}/tags/list")).await
 }
 
 /// Reads every page of an upstream name list. A list that can't be completed is an
 /// error, because a short one would look as if the missing names did not exist.
 async fn fetch_all_names(
     state: &Arc<ProxyState>,
-    first_page: String,
+    list: &str,
 ) -> Result<Vec<String>, Response<Body>> {
-    let mut pages = NamePages::new(state, first_page);
+    let mut pages = NamePages::new(state, list.to_owned());
     let mut names = Vec::new();
     while let Some(mut page) = pages.next().await? {
-        names.append(&mut page);
+        names.append(&mut page.names);
     }
     Ok(names)
 }
 
-/// Reads up to `limit` names that follow `last`, and the name to continue from if there are
-/// more. Reads only the upstream pages it needs, in the upstream's own order.
-async fn fetch_names_page(
+const CATALOGUE: &str = "/v2/_catalog";
+
+/// Reads up to `limit` repositories that follow `last`, and the name to continue from if
+/// there are more. Reads only the upstream pages it needs if the upstream continues by name,
+/// and otherwise the whole list.
+async fn fetch_catalogue_page(
     state: &Arc<ProxyState>,
-    list: &str,
     last: Option<&str>,
     limit: usize,
 ) -> Result<(Vec<String>, Option<String>), Response<Body>> {
-    let first_page = last.map_or_else(
-        || list.to_owned(),
-        |last| {
-            format!(
-                "{list}?last={}",
-                utf8_percent_encode(last, NON_ALPHANUMERIC)
-            )
-        },
-    );
-    let mut pages = NamePages::new(state, first_page);
-    let mut names = pages.next().await?.unwrap_or_default();
-    if let (Some(last), Some(first)) = (last, names.first())
-        && !follows(first, last)
-    {
-        // This registry ignores `last` and started again: find the place ourselves.
-        let mut all = fetch_all_names(state, list.to_owned()).await?;
-        names = match all.iter().position(|name| name == last) {
-            Some(index) => all.split_off(index + 1),
-            None => {
-                all.retain(|name| name.as_str() > last);
-                all.sort();
-                all
-            }
-        };
-    } else {
-        while names.len() <= limit
-            && let Some(mut page) = pages.next().await?
-        {
-            names.append(&mut page);
-        }
-    }
+    let mut names = match continue_by_name(state, last, limit).await? {
+        Some(names) => names,
+        None => names_after(fetch_all_names(state, CATALOGUE).await?, last),
+    };
     let more = names.len() > limit;
     names.truncate(limit);
     let next = names.last().filter(|_| more).cloned();
     Ok((names, next))
 }
 
-/// Whether `name` comes after `last` in either order registries use: plain bytes, or path by
-/// path, where `a/b` comes before `a-b`.
-fn follows(name: &str, last: &str) -> bool {
-    name > last || name.split('/').gt(last.split('/'))
+/// Asks the upstream for the repositories after `last`, in its own order, until there are more
+/// than `limit`. Returns `None` unless its links show that it really continues by name: some
+/// registries ignore `last`, and Quay continues with tokens of its own.
+async fn continue_by_name(
+    state: &Arc<ProxyState>,
+    last: Option<&str>,
+    limit: usize,
+) -> Result<Option<Vec<String>>, Response<Body>> {
+    let first_page = last.map_or_else(
+        || CATALOGUE.to_owned(),
+        |last| {
+            format!(
+                "{CATALOGUE}?last={}",
+                utf8_percent_encode(last, NON_ALPHANUMERIC)
+            )
+        },
+    );
+    let mut pages = NamePages::new(state, first_page);
+    let mut names = Vec::new();
+    while names.len() <= limit
+        && let Some(mut page) = pages.next().await?
+    {
+        let trusted = match &pages.next_page {
+            Some(next) => {
+                continues_after(next, &page.names)
+                    && !last.is_some_and(|last| page.names.iter().any(|name| name == last))
+            }
+            None if !names.is_empty() => true,
+            // The rest of the list, or all of it again? The start of the list tells.
+            None if last.is_some() => {
+                let mut start = NamePages::new(state, CATALOGUE.to_owned());
+                let first = start.next().await?;
+                first
+                    .zip(start.next_page)
+                    .is_some_and(|(first, next)| continues_after(&next, &first.names))
+            }
+            None => false,
+        };
+        if !trusted {
+            return Ok(None);
+        }
+        names.append(&mut page.names);
+    }
+    Ok(Some(names))
+}
+
+/// Whether the next-page link continues after the last name on the page.
+fn continues_after(next: &str, names: &[String]) -> bool {
+    next.split_once('?')
+        .into_iter()
+        .flat_map(|(_, query)| query.split('&'))
+        .find_map(|pair| pair.strip_prefix("last="))
+        .is_some_and(|last| {
+            percent_decode_str(last)
+                .decode_utf8()
+                .is_ok_and(|last| names.last().is_some_and(|name| *name == last))
+        })
+}
+
+/// The names in a complete list that follow `last`. Keeps Distribution's order by path, where
+/// `a/b` comes before `a-b`, so that a list can go on when it shrinks to a single page; sorts
+/// any other list by name.
+fn names_after(mut names: Vec<String>, last: Option<&str>) -> Vec<String> {
+    let path = |name: &str| name.replace('/', "\0");
+    let by_path = names.is_sorted_by_key(|name| path(name));
+    let by_name = names.is_sorted();
+    if !by_path {
+        names.sort();
+    }
+    let Some(last) = last else {
+        return names;
+    };
+    if let Some(index) = names.iter().position(|name| name == last) {
+        return names.split_off(index + 1);
+    }
+    // `last` was deleted. If both orders fit, prefer a repeated name to a missing one.
+    names.retain(|name| {
+        (by_path && path(name) > path(last)) || ((by_name || !by_path) && name.as_str() > last)
+    });
+    names
 }
 
 /// Walks an upstream name list page by page.
@@ -372,7 +467,7 @@ impl<'a> NamePages<'a> {
         }
     }
 
-    async fn next(&mut self) -> Result<Option<Vec<String>>, Response<Body>> {
+    async fn next(&mut self) -> Result<Option<NamePage>, Response<Body>> {
         let Some(page) = self.next_page.take() else {
             return Ok(None);
         };
@@ -396,7 +491,7 @@ impl<'a> NamePages<'a> {
                 "the upstream registry could not list all names",
             ));
         }
-        let parsed: NamePage = serde_json::from_slice(&body).map_err(|_| {
+        let parsed = serde_json::from_slice(&body).map_err(|_| {
             acr_error(
                 StatusCode::BAD_GATEWAY,
                 "UNAVAILABLE",
@@ -416,7 +511,7 @@ impl<'a> NamePages<'a> {
                 ));
             }
         };
-        Ok(Some(parsed.names.unwrap_or_default()))
+        Ok(Some(parsed))
     }
 }
 
@@ -600,16 +695,6 @@ fn acr_error(status: StatusCode, code: &str, message: &str) -> Response<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn names_follow_in_byte_or_path_order() {
-        for (name, last) in [("b", "a"), ("a/b", "a"), ("a/b", "a-b"), ("a-b", "a/b")] {
-            assert!(follows(name, last), "{name} after {last}");
-        }
-        for (name, last) in [("a", "a"), ("a", "b"), ("a", "a/b"), ("a/a", "a/b")] {
-            assert!(!follows(name, last), "{name} not after {last}");
-        }
-    }
 
     #[test]
     fn next_link_is_found_in_every_common_form() {

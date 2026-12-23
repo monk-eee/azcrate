@@ -7,6 +7,7 @@ pub mod cli;
 pub mod conformance;
 pub mod host_reg;
 pub mod launcher_exec;
+pub mod manifest_listings;
 pub mod metrics;
 pub mod oci_client;
 pub mod registry;
@@ -17,6 +18,7 @@ pub mod upstream;
 
 use crate::access::{AccessPolicy, admin_extension_routes};
 use crate::host_reg::HostRegistration;
+use crate::manifest_listings::ManifestListings;
 use crate::metrics::RegistryMetrics;
 use crate::oci_client::OciClient;
 use crate::registry::{DEFAULT_MAX_CONCURRENT_REQUESTS, ProxyState, dispatch};
@@ -335,6 +337,7 @@ pub async fn start_server(
         faults: options.faults,
         clock: Arc::clone(&options.clock),
         metrics: Arc::clone(&metrics),
+        manifest_listings: ManifestListings::default(),
         concurrency: Arc::new(Semaphore::new(
             options
                 .max_concurrent_requests

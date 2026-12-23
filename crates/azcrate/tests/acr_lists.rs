@@ -5,9 +5,14 @@ mod common;
 use azcrate::oci_client::OciClient;
 use azcrate::upstream::DEFAULT_HEADER_TIMEOUT;
 use azcrate::{ServerOptions, start_server};
+use azcrate_oci::oci::{
+    MEDIA_TYPE_OCI_EMPTY_CONFIG, MEDIA_TYPE_OCI_MANIFEST, Origin, sha256_digest,
+};
 use azuniverse_runtime::Shutdown;
 use azuniverse_runtime::boot::{BootOptions, block_on_with};
-use http::{Method, StatusCode};
+use bytes::Bytes;
+use common::ListStyle;
+use http::{HeaderMap, Method, StatusCode};
 use ohno::AppError;
 use serde_json::Value;
 
@@ -56,40 +61,48 @@ fn every_upstream_page_is_listed() -> Result<(), AppError> {
     })?
 }
 
-/// Reads the whole catalogue as an SDK does, 100 names at a time, and returns the names and
-/// how many requests that took upstream.
-async fn read_catalogue(
-    backend: &common::MockOciBackend,
-) -> Result<(Vec<String>, usize), AppError> {
-    let server = start_server(
-        ServerOptions::ephemeral_http(backend.origin.clone()),
-        Shutdown::new(),
-    )
-    .await?;
-    let client = OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?;
-    let _ = backend.take_requests();
-    let mut names = Vec::new();
-    let mut next = Some("/acr/v1/_catalog?n=100".to_owned());
+/// Reads every page of a list as an SDK does, by following `Link`. Calls `between` with the
+/// last name of each page before it asks for the next one.
+async fn read_pages(
+    client: &OciClient,
+    first_page: &str,
+    key: &str,
+    mut between: impl AsyncFnMut(&str) -> Result<(), AppError>,
+) -> Result<Vec<String>, AppError> {
+    let mut names: Vec<String> = Vec::new();
+    let mut next = Some(first_page.to_owned());
+    let mut pages = 0;
     while let Some(path) = next {
+        pages += 1;
+        assert!(pages <= 1_000, "{first_page} does not end");
         let (status, headers, body) = client
             .upstream()
             .get_bounded(Method::GET, &path, None)
             .await?;
-        assert_eq!(status, StatusCode::OK);
         let body: Value = serde_json::from_slice(&body)?;
-        for name in body["repositories"].as_array().into_iter().flatten() {
-            names.push(name.as_str().unwrap_or_default().to_owned());
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        for entry in body[key].as_array().into_iter().flatten() {
+            let name = entry.as_str().or_else(|| entry["name"].as_str());
+            names.push(name.unwrap_or_default().to_owned());
         }
-        assert!(names.len() <= CATALOGUE, "the list does not end");
         next = headers
             .get(http::header::LINK)
             .and_then(|link| link.to_str().ok())
             .and_then(|link| link.strip_prefix('<')?.split_once('>'))
             .map(|(path, _)| path.to_owned());
+        if next.is_some()
+            && let Some(name) = names.last()
+        {
+            between(name).await?;
+        }
     }
-    let requests = backend.take_requests().len();
-    server.stop().await;
-    Ok((names, requests))
+    Ok(names)
+}
+
+fn assert_each_once(mut found: Vec<String>, mut expected: Vec<String>, case: &str) {
+    found.sort();
+    expected.sort();
+    assert_eq!(found, expected, "{case}");
 }
 
 const CATALOGUE: usize = 2_000;
@@ -98,20 +111,288 @@ const CATALOGUE: usize = 2_000;
 fn a_client_reads_a_large_catalogue_about_once() -> Result<(), AppError> {
     block_on_with(&BootOptions::new("acr-lists-large"), |_| async {
         let backend = common::MockOciBackend::start().await?;
-        backend.add_tags((0..CATALOGUE).map(|n| (format!("demo/r{n:05}"), "1".to_owned())));
+        let expected: Vec<_> = (0..CATALOGUE).map(|n| format!("demo/r{n:05}")).collect();
+        backend.add_tags(expected.iter().map(|name| (name.clone(), "1".to_owned())));
         backend.split_lists(100, false);
-        let (names, requests) = read_catalogue(&backend).await?;
-        assert!(names.is_sorted_by(|a, b| a < b));
-        assert_eq!(names.len(), CATALOGUE);
-        // Each client page may look one upstream page ahead.
-        assert!(requests <= 2 * CATALOGUE / 100, "{requests} requests");
-
-        // An upstream that ignores `last` still gives every name once.
-        backend.use_own_page_tokens();
-        let (names, _) = read_catalogue(&backend).await?;
-        assert!(names.is_sorted_by(|a, b| a < b));
-        assert_eq!(names.len(), CATALOGUE);
+        let server = start_server(
+            ServerOptions::ephemeral_http(backend.origin.clone()),
+            Shutdown::new(),
+        )
+        .await?;
+        let client = OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?;
+        let _ = backend.take_requests();
+        let found = read_pages(
+            &client,
+            "/acr/v1/_catalog?n=100",
+            "repositories",
+            async |_| Ok(()),
+        )
+        .await?;
+        let requests = backend.take_requests().len();
+        assert_each_once(found, expected, "large catalogue");
+        // Each client page may look one upstream page ahead, and the last one checks the start.
+        assert!(requests <= 2 * CATALOGUE / 100 + 1, "{requests} requests");
+        server.stop().await;
         backend.stop().await;
+        Ok::<(), AppError>(())
+    })?
+}
+
+/// Every way real registries order and continue lists, with names whose order differs by
+/// rule, and with the name at the page boundary deleted before the next page.
+#[test]
+fn every_name_is_listed_once_whatever_the_registry_does() -> Result<(), AppError> {
+    let repositories = [
+        "a", "a-b", "a/b", "a/b/c", "b0", "b/9", "c1", "c-2", "d/a", "zz/a",
+    ];
+    let tags = [
+        "v1", "v10", "v2", "a9", "b8", "c7", "latest", "z0", "z1a", "1z",
+    ];
+    block_on_with(&BootOptions::new("acr-lists-styles"), |_| async {
+        for style in [
+            ListStyle::ByName,
+            ListStyle::ByPath,
+            ListStyle::Unsorted,
+            ListStyle::Everything,
+            ListStyle::SkipsAfterDeleted,
+            ListStyle::OwnTokens,
+        ] {
+            for (page_size, delete) in [(1, false), (3, false), (100, false), (3, true)] {
+                for limit in [1, 2, 4] {
+                    // Only tag lists skip names.
+                    let catalogue = match style {
+                        ListStyle::SkipsAfterDeleted => ListStyle::ByName,
+                        style => style,
+                    };
+                    let case = format!("{style:?} pages of {page_size}, {limit}, {delete}");
+                    let backend = common::MockOciBackend::start().await?;
+                    backend.add_tags(repositories.map(|r| (r.to_owned(), "1".to_owned())));
+                    backend.add_tags(tags.map(|t| ("demo/tags".to_owned(), t.to_owned())));
+                    backend.split_lists(page_size, false);
+                    backend.list_like(catalogue, style);
+                    let server = start_server(
+                        ServerOptions::ephemeral_http(backend.origin.clone()),
+                        Shutdown::new(),
+                    )
+                    .await?;
+                    let client = OciClient::new(
+                        server.external_origin.clone(),
+                        &[],
+                        DEFAULT_HEADER_TIMEOUT,
+                    )?;
+
+                    let found = read_pages(
+                        &client,
+                        &format!("/acr/v1/demo/tags/_tags?n={limit}"),
+                        "tags",
+                        async |tag| {
+                            if delete {
+                                backend.remove("demo/tags", Some(tag));
+                            }
+                            Ok(())
+                        },
+                    )
+                    .await?;
+                    assert_each_once(found, tags.map(str::to_owned).to_vec(), &case);
+
+                    let found = read_pages(
+                        &client,
+                        &format!("/acr/v1/_catalog?n={limit}"),
+                        "repositories",
+                        async |repository| {
+                            if delete {
+                                backend.remove(repository, None);
+                            }
+                            Ok(())
+                        },
+                    )
+                    .await?;
+                    let mut expected = repositories.map(str::to_owned).to_vec();
+                    expected.push("demo/tags".to_owned());
+                    assert_each_once(found, expected, &case);
+                    server.stop().await;
+                    backend.stop().await;
+                }
+            }
+        }
+        Ok::<(), AppError>(())
+    })?
+}
+
+/// Reads the first page of 10 manifests, runs `between`, and returns the tags on all pages.
+async fn manifest_tags(
+    client: &OciClient,
+    between: impl AsyncFnOnce() -> Result<(), AppError>,
+) -> Result<Vec<String>, AppError> {
+    let mut tags = Vec::new();
+    let mut between = Some(between);
+    let mut next = Some("/acr/v1/demo/many/_manifests?n=10".to_owned());
+    while let Some(path) = next {
+        let (status, headers, body) = client
+            .upstream()
+            .get_bounded(Method::GET, &path, None)
+            .await?;
+        assert_eq!(status, StatusCode::OK);
+        let body: Value = serde_json::from_slice(&body)?;
+        for manifest in body["manifests"].as_array().into_iter().flatten() {
+            for tag in manifest["tags"].as_array().into_iter().flatten() {
+                tags.push(tag.as_str().unwrap_or_default().to_owned());
+            }
+        }
+        next = headers
+            .get(http::header::LINK)
+            .and_then(|link| link.to_str().ok())
+            .and_then(|link| link.strip_prefix('<')?.split_once('>'))
+            .map(|(path, _)| path.to_owned());
+        if let Some(between) = between.take() {
+            between().await?;
+        }
+    }
+    tags.sort();
+    Ok(tags)
+}
+
+#[test]
+fn manifest_lists_look_up_each_tag_once_and_never_show_old_tags() -> Result<(), AppError> {
+    const TAGS: usize = 100;
+    block_on_with(&BootOptions::new("acr-lists-manifests"), |_| async {
+        let backend = common::MockOciBackend::start().await?;
+        let many = "demo/many".to_owned();
+        let mut expected: Vec<_> = (0..TAGS).map(|n| format!("t{n:03}")).collect();
+        backend.add_tags(expected.iter().map(|tag| (many.clone(), tag.clone())));
+        let server = start_server(
+            ServerOptions::ephemeral_http(backend.origin.clone()),
+            Shutdown::new(),
+        )
+        .await?;
+        let client = OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?;
+        let _ = backend.take_requests();
+
+        let found = manifest_tags(&client, async || Ok(())).await?;
+        assert_eq!(found, expected);
+        let lookups = backend.take_requests();
+        let lookups = lookups.iter().filter(|r| r.starts_with("HEAD ")).count();
+        assert_eq!(lookups, TAGS);
+
+        // A tag pushed straight to the upstream is in the next listing.
+        backend.add_tags([(many.clone(), "u-direct".to_owned())]);
+        expected.push("u-direct".to_owned());
+        assert_eq!(manifest_tags(&client, async || Ok(())).await?, expected);
+
+        // A push through Azcrate shows up in a listing that has already begun. Move the tag of
+        // the last manifest, which is on a later page, to a manifest that sorts after it.
+        let (_, page) = get(&client, "/acr/v1/demo/many/_manifests?n=1000").await?;
+        let last = page["manifests"].as_array().and_then(|m| m.last()).cloned();
+        let last = last.ok_or_else(|| AppError::new("no manifests"))?;
+        let (digest, tag) = (last["digest"].as_str(), last["tags"][0].as_str());
+        let (Some(digest), Some(tag)) = (digest, tag) else {
+            return Err(AppError::new("manifest without a tag"));
+        };
+        let manifest = client.get_manifest(&many, digest, None).await?;
+        let found = manifest_tags(&client, async || {
+            client
+                .put_manifest(
+                    &many,
+                    "v-pushed",
+                    MEDIA_TYPE_OCI_MANIFEST,
+                    manifest.bytes.clone(),
+                )
+                .await?;
+            Ok(())
+        })
+        .await?;
+        assert!(found.contains(&"v-pushed".to_owned()), "{found:?}");
+        assert!(found.contains(&tag.to_owned()), "{found:?}");
+
+        server.stop().await;
+        backend.stop().await;
+        Ok::<(), AppError>(())
+    })?
+}
+
+/// Runs against every registry in `AZCRATE_LIVE_LISTS`, separated by commas.
+#[test]
+fn live_registries_list_every_name_once() -> Result<(), AppError> {
+    let Ok(origins) = std::env::var("AZCRATE_LIVE_LISTS") else {
+        return Ok(());
+    };
+    const TAGS: usize = 150;
+    block_on_with(&BootOptions::new("acr-lists-live"), |_| async move {
+        for origin in origins.split(',') {
+            let origin = Origin::parse(origin)?;
+            let mut options = ServerOptions::ephemeral_http(origin);
+            options.allow_upstream_deletes = true;
+            let server = start_server(options, Shutdown::new()).await?;
+            let client =
+                OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?;
+            let prefix = format!("lists-{}", std::process::id());
+            let config = Bytes::from_static(b"{}");
+            let push = async |repository: &str, tag: &str| {
+                client
+                    .push_blob_if_missing(repository, config.clone())
+                    .await?;
+                let manifest = format!(
+                    r#"{{"schemaVersion":2,"mediaType":"{MEDIA_TYPE_OCI_MANIFEST}","config":{{"mediaType":"{MEDIA_TYPE_OCI_EMPTY_CONFIG}","digest":"{}","size":2}},"layers":[],"annotations":{{"tag":"{repository}:{tag}"}}}}"#,
+                    sha256_digest(&config)
+                );
+                client
+                    .put_manifest(
+                        repository,
+                        tag,
+                        MEDIA_TYPE_OCI_MANIFEST,
+                        Bytes::from(manifest),
+                    )
+                    .await
+            };
+
+            let repository = format!("{prefix}/tags");
+            let mut tags = Vec::new();
+            for n in 0..TAGS {
+                // Neither pushed nor stored in sorted order.
+                let tag = format!("{}-{n}", ["v", "a", "Z", "m_x"][n % 4]);
+                push(&repository, &tag).await?;
+                tags.push(tag);
+            }
+            let first_page = format!("/acr/v1/{repository}/_tags?n=20");
+            let found = read_pages(&client, &first_page, "tags", async |_| Ok(())).await?;
+            assert_each_once(found, tags.clone(), "live tags");
+            let found = read_pages(&client, &first_page, "tags", async |tag| {
+                let digest = client.resolve_manifest_digest(&repository, tag).await?;
+                let digest = digest.ok_or_else(|| AppError::new("tag is already gone"))?;
+                let response = client
+                    .upstream()
+                    .send_streaming(
+                        Method::DELETE,
+                        &format!("/v2/{repository}/manifests/{digest}"),
+                        HeaderMap::new(),
+                        axum::body::Body::empty(),
+                    )
+                    .await?;
+                assert_eq!(response.status(), StatusCode::ACCEPTED);
+                Ok(())
+            })
+            .await?;
+            assert_each_once(found, tags, "live tags with deletes");
+
+            let mut repositories = vec![repository];
+            for name in ["a", "a-b", "a/b", "a/b/c", "b0", "b/9"] {
+                let name = format!("{prefix}/{name}");
+                push(&name, "1").await?;
+                repositories.push(name);
+            }
+            for limit in [1, 2, 100] {
+                let mut found = read_pages(
+                    &client,
+                    &format!("/acr/v1/_catalog?n={limit}"),
+                    "repositories",
+                    async |_| Ok(()),
+                )
+                .await?;
+                found.retain(|name| name.starts_with(&prefix));
+                assert_each_once(found, repositories.clone(), "live catalogue");
+            }
+            server.stop().await;
+        }
         Ok::<(), AppError>(())
     })?
 }

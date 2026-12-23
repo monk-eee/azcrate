@@ -23,7 +23,6 @@ use http_body_util::BodyExt as _;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 
@@ -44,6 +43,29 @@ struct StoredManifest {
     digest: String,
 }
 
+/// How a real registry orders and continues a name list.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ListStyle {
+    /// Sorted by bytes; continues after `last`.
+    #[default]
+    ByName,
+    /// Distribution's catalogue: `a/b` comes before `a-b`; continues after `last`.
+    ByPath,
+    /// Distribution 2.8 tags: storage order, always everything.
+    Unsorted,
+    /// Harbor's catalogue without `n`: sorted, always everything.
+    Everything,
+    /// Distribution 3.0.0 tags: skips one name too many if `last` does not exist.
+    SkipsAfterDeleted,
+    /// Quay's catalogue: storage order, continues only with its own tokens.
+    OwnTokens,
+}
+
+/// An order that is neither ascending nor descending.
+fn storage_order(name: &str) -> String {
+    name.chars().rev().collect()
+}
+
 #[derive(Default)]
 struct RegistryData {
     blobs: BTreeMap<String, Bytes>,
@@ -62,8 +84,8 @@ struct RegistryData {
     page_size: Option<usize>,
     /// Makes every next-page link point at the first page.
     repeat_pages: bool,
-    /// Ignores `last` and links to the next page with a token of its own.
-    own_page_tokens: bool,
+    catalogue: ListStyle,
+    tag_lists: ListStyle,
     /// Answers 503 for manifest requests with this reference.
     failing_reference: Option<String>,
 }
@@ -145,9 +167,26 @@ impl MockOciBackend {
         }
     }
 
-    pub fn use_own_page_tokens(&self) {
+    pub fn list_like(&self, catalogue: ListStyle, tag_lists: ListStyle) {
         if let Ok(mut data) = self.state.data.lock() {
-            data.own_page_tokens = true;
+            data.catalogue = catalogue;
+            data.tag_lists = tag_lists;
+        }
+    }
+
+    /// Deletes a tag, or a whole repository when `tag` is `None`.
+    pub fn remove(&self, repo: &str, tag: Option<&str>) {
+        if let Ok(mut data) = self.state.data.lock() {
+            if let Some(tag) = tag {
+                data.tags.entry(repo.to_owned()).or_default().remove(tag);
+                data.manifests
+                    .entry(repo.to_owned())
+                    .or_default()
+                    .remove(tag);
+            } else {
+                data.tags.remove(repo);
+                data.manifests.remove(repo);
+            }
         }
     }
 
@@ -173,31 +212,54 @@ impl MockOciBackend {
 }
 
 /// Answers one page of a name list, with a `Link` to the next one if there is more.
-/// `after(last, count)` returns up to `count` sorted names that follow `last`.
 fn name_list(
     data: &RegistryData,
+    style: ListStyle,
     path: &str,
     query: &str,
     key: &str,
-    after: impl Fn(&str, usize) -> Vec<String>,
+    mut names: Vec<String>,
 ) -> Response<Body> {
-    let cursor = if data.own_page_tokens {
-        "token"
-    } else {
-        "last"
+    let cursor = match style {
+        ListStyle::OwnTokens => "token",
+        ListStyle::Unsorted | ListStyle::Everything => "none",
+        _ => "last",
     };
     let last = query_param(query, cursor)
         .unwrap_or_default()
-        .replace("%2F", "/");
-    let size = data.page_size.unwrap_or(usize::MAX - 1);
-    let mut page = after(&last, size + 1);
-    let more = page.len() > size;
-    page.truncate(size);
-    let link = more.then(|| match page.last() {
+        .replace("%2F", "/")
+        .replace("%2D", "-");
+    match style {
+        ListStyle::ByPath => names.sort_by_key(|name| name.replace('/', "\0")),
+        ListStyle::Unsorted | ListStyle::OwnTokens => {
+            names.sort_by_key(|name| storage_order(name));
+        }
+        _ => names.sort(),
+    }
+    if !last.is_empty() {
+        let start = match style {
+            ListStyle::ByPath => {
+                names.partition_point(|n| n.replace('/', "\0") <= last.replace('/', "\0"))
+            }
+            ListStyle::OwnTokens => {
+                names.partition_point(|n| storage_order(n) <= storage_order(&last))
+            }
+            ListStyle::SkipsAfterDeleted => names.partition_point(|n| *n < last) + 1,
+            _ => names.partition_point(|n| *n <= last),
+        };
+        names.drain(..start.min(names.len()));
+    }
+    let size = match style {
+        ListStyle::Unsorted | ListStyle::Everything => usize::MAX,
+        _ => data.page_size.unwrap_or(usize::MAX),
+    };
+    let more = names.len() > size;
+    names.truncate(size);
+    let link = more.then(|| match names.last() {
         Some(name) if !data.repeat_pages => format!("<{path}?{cursor}={name}>; rel=\"next\""),
         _ => format!("<{path}>; rel=\"next\""),
     });
-    let mut resp = (StatusCode::OK, Json(json!({ key: page }))).into_response();
+    let mut resp = (StatusCode::OK, Json(json!({ key: names }))).into_response();
     add_v2_header(resp.headers_mut());
     if let Some(Ok(link)) = link.map(|l| HeaderValue::from_str(&l)) {
         resp.headers_mut().insert(header::LINK, link);
@@ -256,10 +318,8 @@ async fn handle_backend(
         let Ok(data) = state.data.lock() else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
-        return name_list(&data, &path, &query, "repositories", |last, count| {
-            let rest = data.manifests.range::<str, _>((Excluded(last), Unbounded));
-            rest.take(count).map(|(name, _)| name.clone()).collect()
-        });
+        let repos = data.manifests.keys().cloned().collect();
+        return name_list(&data, data.catalogue, &path, &query, "repositories", repos);
     }
 
     let Some(rest) = path.strip_prefix("/v2/") else {
@@ -276,10 +336,8 @@ async fn handle_backend(
         let Some(tags) = data.tags.get(repo) else {
             return oci_err(StatusCode::NOT_FOUND, "NAME_UNKNOWN", "repository unknown");
         };
-        return name_list(&data, &path, &query, "tags", |last, count| {
-            let rest = tags.range::<str, _>((Excluded(last), Unbounded));
-            rest.take(count).cloned().collect()
-        });
+        let tags = tags.iter().cloned().collect();
+        return name_list(&data, data.tag_lists, &path, &query, "tags", tags);
     }
 
     // POST /v2/{name}/blobs/uploads/

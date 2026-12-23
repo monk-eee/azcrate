@@ -106,6 +106,16 @@ jobs:
         env:
           AZCRATE_LIVE_REGISTRY: http://127.0.0.1:5000
         run: cargo test --locked -p azcrate --test oci_conformance live_distribution_backend_and_facade_conformance_when_configured -- --nocapture
+      - name: List every tag and repository of Distribution 2.8.3 and 3.0.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name ci-registry-2 -p 127.0.0.1:5003:5000 -e REGISTRY_STORAGE_DELETE_ENABLED=true \
+            docker.io/library/registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 >/dev/null
+          trap 'docker rm -f ci-registry-2 >/dev/null' EXIT
+          curl -fsS --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:5003/v2/
+          AZCRATE_LIVE_LISTS=http://127.0.0.1:5003,http://127.0.0.1:5000 \
+            cargo test --locked -p azcrate --test acr_lists live_registries -- --nocapture
       - name: Run live ORAS push/resolve/move-tag/pull-old-digest through Azcrate HTTPS facade
         shell: bash
         run: |

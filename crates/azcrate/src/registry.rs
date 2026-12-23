@@ -7,6 +7,7 @@
 
 use crate::access::AccessPolicy;
 use crate::acr_handler::handle_acr_request;
+use crate::manifest_listings::ManifestListings;
 use crate::metrics::RegistryMetrics;
 use crate::request_guard::RequestGuard;
 use crate::upstream::{UpstreamClient, UpstreamError};
@@ -50,6 +51,7 @@ pub struct ProxyState {
     pub faults: Option<Arc<Faults>>,
     pub clock: Arc<dyn Clock>,
     pub metrics: Arc<RegistryMetrics>,
+    pub manifest_listings: ManifestListings,
     pub concurrency: Arc<Semaphore>,
 }
 
@@ -171,7 +173,11 @@ pub async fn dispatch(State(state): State<Arc<ProxyState>>, req: Request<Body>) 
             &request_id,
         )
     } else if path == "/v2" || path == "/v2/" || path.starts_with("/v2/") {
-        forward(&state, req, interrupt_download).await
+        let resp = forward(&state, req, interrupt_download).await;
+        if !method.is_safe() && path.contains("/manifests/") {
+            state.manifest_listings.changed();
+        }
+        resp
     } else {
         error_response(
             StatusCode::NOT_FOUND,

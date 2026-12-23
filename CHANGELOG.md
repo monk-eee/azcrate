@@ -9,7 +9,8 @@ All notable changes to Azcrate are documented in this file.
 - **Slow uploads of large layers no longer fail after 30 seconds.** `--upstream-timeout-secs` now counts only time in which nothing moves. An upload that keeps sending can take as long as it needs; a stalled one still gets `504`. (#17)
 - **More than 256 requests at once no longer get `503`.** There is no limit unless you set `--max-concurrent`. (#18)
 - **ACR lists no longer stop early.** `/acr/v1/_catalog` stopped after 100 pages of the upstream registry, and `_tags` and `_manifests` after the first page of tags, so existing repositories and tags could look missing. If a page, a tag or a manifest can't be read, Azcrate now answers with an error that names it instead of a shorter list. `_manifests` still lists only manifests that have a tag. (#19)
-- Reading a large catalogue is much faster: each page now asks the upstream only for what it needs. (#19)
+- Reading a large catalogue no longer reads all of it again for every page, if the upstream registry continues lists by name as CNCF Distribution does. (#19)
+- Listing the manifests of a repository with many tags looks up each tag once instead of once per page. (#25)
 - **An upstream registry that stops in the middle of a reply no longer blocks lists and `/readyz`.** They fail after `--upstream-timeout-secs` without data, with `504` for lists.
 - When a request to the upstream registry fails, the log now has the system's reason, such as "too many open files".
 - Looking up a tag while the upstream registry fails gives an error instead of "tag not found". (#19)
