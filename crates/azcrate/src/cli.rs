@@ -111,7 +111,9 @@ struct ServeCmd {
     /// Explicitly allow private HTTP on the data listener instead of defaulting to trusted HTTPS.
     #[arg(long)]
     allow_insecure_http: bool,
-    /// Additional DNS SAN hostname(s) included in generated local CA certificates (repeatable).
+    /// Extra host name for the generated certificate (repeatable). Azcrate also answers to it and
+    /// trusts web pages on it. A wildcard trusts every name directly under it, so never use a
+    /// broad one such as `*.com`.
     #[arg(long = "tls-host", value_name = "HOST")]
     tls_hosts: Vec<String>,
     /// Extra host name or IP address to trust in `Host` and `Origin` (repeatable; also

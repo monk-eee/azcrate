@@ -343,8 +343,9 @@ jobs:
             azcrate:
               image: ubuntu:24.04
               volumes: ["${BIN}:/azcrate:ro", "/etc/ssl/certs:/etc/ssl/certs:ro"]
-              command: /azcrate serve --registry http://distribution:5000 --bind 0.0.0.0 --in-memory --allow-insecure-http
+              command: /azcrate serve --registry http://distribution:5000 --bind 0.0.0.0 --in-memory --allow-insecure-http --external-origin http://azcrate:10060
               depends_on: [distribution]
+              networks: {default: {aliases: [images]}}
               healthcheck:
                 test: ["CMD", "/azcrate", "status", "--ready"]
                 interval: 1s
@@ -352,7 +353,7 @@ jobs:
             client:
               image: ubuntu:24.04
               volumes: ["${CRANE}:/crane:ro", "${W}/img:/img:ro"]
-              command: sh -ec "tar -C /img -cf /tmp/l.tar hello.txt && /crane append --insecure -f /tmp/l.tar -t azcrate:10060/demo/app:1 && /crane catalog --insecure azcrate:10060 | grep -Fx demo/app"
+              command: sh -ec "tar -C /img -cf /tmp/l.tar hello.txt && /crane append --insecure -f /tmp/l.tar -t azcrate:10060/demo/app:1 && /crane catalog --insecure images:10060 | grep -Fx demo/app"
               depends_on:
                 azcrate: {condition: service_healthy}
           EOF

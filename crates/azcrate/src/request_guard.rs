@@ -38,15 +38,14 @@ impl HostName {
         if let Ok(ip) = raw.parse::<Ipv4Addr>() {
             return Some(Self::Ip(ip.into()));
         }
-        let name = raw.strip_suffix('.').unwrap_or(raw);
-        let valid = name.len() <= 253
-            && name.split('.').all(|label| {
+        let valid = raw.len() <= 253
+            && raw.split('.').all(|label| {
                 (1..=63).contains(&label.len())
                     && label
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
             });
-        valid.then(|| Self::Dns(name.to_ascii_lowercase()))
+        valid.then(|| Self::Dns(raw.to_ascii_lowercase()))
     }
 
     fn is_accepted_by_default(&self) -> bool {
@@ -329,7 +328,6 @@ mod tests {
         for host in [
             "localhost",
             "LOCALHOST:10060",
-            "localhost.:10060",
             "registry.localhost",
             "127.0.0.1:49152",
             "192.0.2.10",
@@ -378,6 +376,7 @@ mod tests {
         for host in [
             "",
             ":10060",
+            "localhost.",
             "localhost:",
             "localhost:+80",
             "localhost:65536",

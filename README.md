@@ -80,6 +80,8 @@ The registry listener only answers names that belong to your machine or a privat
 
 For any other name, start Azcrate with `--allow-host registry.example.com`. Repeat the flag for more names, or set `AZCRATE_ALLOW_HOST=one.example.com,two.example.com`. Give the name only, without a scheme, port or path.
 
+`--tls-host` does more than name the certificate: Azcrate also answers to those names and trusts web pages on them. A wildcard such as `*.registry.example.com` covers every name directly under it, so only use one for a domain you control, never a broad one such as `*.com`.
+
 Requests with an `Origin` header come from web pages. Azcrate accepts them from its own address and from names you configured. To use a registry browser on `http://localhost:8080`, add `--allow-host localhost`; every web page on `localhost` can then use the registry. Registry clients and the Azure SDKs do not send `Origin`.
 
 ## Interoperability with Azuniverse
