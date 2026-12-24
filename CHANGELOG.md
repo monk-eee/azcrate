@@ -4,9 +4,23 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+Upgrade if other people have an account on the same Windows computer, or if you use `--test-clock`. You don't have to change any settings.
+
+### Security
+
+- **On Windows, the key of the local certificate authority is now private to you.** You are affected only if other people have an account on the same computer and the data folder is outside your own user folder, for example on `D:`. They could read and replace `local-ca.pem`. With that key, someone can make certificates that every program accepts where you trusted Azcrate's certificate. On Linux and macOS, only you could open this file before too.
+  - The next start makes an existing `local-ca.pem` private. A data folder that Azcrate creates from now on is private as a whole.
+  - **If you see "other users of this computer can add and rename files in ...",** stop Azcrate and run the command in that warning, or move the data to your user folder. Azcrate doesn't change an existing folder by itself.
+  - **If someone you don't trust could already have read the key,** replace it: stop Azcrate, delete `local-ca.pem` in the data folder and start Azcrate again. Remove the old certificate wherever you trusted it, and trust the new one.
+
 ### Fixed
 
 - **HTTPS works with a moved test clock.** The certificate got the date of `--test-clock`. With a date far in the future, clients refused it, and Azcrate didn't start again with the real time. **If Azcrate doesn't start after this update because its certificate has the wrong date,** delete `local-ca.pem` in the data folder, start Azcrate and trust the new certificate. This can also happen if you always used the same `--test-clock` date and had no trouble until now. The error names the file.
+
+### Changed
+
+- **On Windows, another account can't read `azcrate-ca.pem`** in a data folder that Azcrate creates from now on. If another account needs it, create the folder first, or copy the file.
+- Updated to Azuniverse `0.3.9`, and updated dependencies such as Tokio.
 
 ## [0.1.5] - 2026-12-24
 
