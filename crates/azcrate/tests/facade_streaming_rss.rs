@@ -208,3 +208,42 @@ fn an_authority_with_the_wrong_date_names_the_file_to_delete() -> Result<(), App
         Ok::<(), AppError>(())
     })?
 }
+
+/// `icacls` shows `AU` for everyone who is signed in, and `FR` for reading.
+#[cfg(windows)]
+#[test]
+fn the_data_folder_and_its_files_are_not_open_to_others() -> Result<(), AppError> {
+    fn permissions(path: &std::path::Path) -> Result<String, AppError> {
+        let folder = TempDir::new()?;
+        let saved = folder.path().join("saved");
+        let mut icacls = std::process::Command::new("icacls");
+        icacls.arg(path).arg("/save").arg(&saved);
+        assert!(icacls.output()?.status.success());
+        let text = std::fs::read(saved)?.into_iter().filter(|byte| *byte != 0);
+        Ok(text.map(char::from).collect())
+    }
+    block_on_with(&BootOptions::new("https-folder"), |_| async {
+        let folder = TempDir::new()?;
+        let mut icacls = std::process::Command::new("icacls");
+        icacls
+            .arg(folder.path())
+            .args(["/grant", "*S-1-5-11:(OI)(CI)M"]);
+        assert!(icacls.output()?.status.success());
+        let existing = folder.path().join("existing");
+        std::fs::create_dir(&existing)?;
+        for (location, certificate) in [(folder.path().join("new"), false), (existing, true)] {
+            let origin = Origin::parse("http://127.0.0.1:9")?;
+            let mut options = ServerOptions::ephemeral_http(origin);
+            options.location = Some(location.clone());
+            options.tls = Some(TlsSettings::Generate);
+            let server = start_server(options, Shutdown::new()).await?;
+            let key = permissions(&location.join("local-ca.pem"))?;
+            assert!(!key.contains(";;;AU)"), "{key}");
+            let public = permissions(&location.join("azcrate-ca.pem"))?;
+            assert_eq!(public.contains(";;FR;;;AU)"), certificate, "{public}");
+            assert_eq!(public.contains(";;;AU)"), certificate, "{public}");
+            server.stop().await;
+        }
+        Ok::<(), AppError>(())
+    })?
+}

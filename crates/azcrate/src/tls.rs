@@ -1,5 +1,6 @@
 //! TLS identity loading over `azuniverse-tls`.
 
+use azuniverse_runtime::{create_private_temp_dir, prepare_data_dir, write_public_file};
 use azuniverse_tls::{CA_BUNDLE_NAME, PreparedTls, Settings, TlsError};
 use ohno::{AppError, IntoAppError as _};
 use std::net::IpAddr;
@@ -31,12 +32,13 @@ pub fn prepare_tls(
 ) -> Result<TlsBundle, AppError> {
     let (dir_path, temp_dir) = match data_dir {
         Some(dir) => {
-            std::fs::create_dir_all(dir)
+            prepare_data_dir(dir)
                 .into_app_err("failed to create Azcrate data directory for TLS")?;
             (dir.to_path_buf(), None)
         }
         None => {
-            let tmp = TempDir::new().into_app_err("failed to create ephemeral TLS directory")?;
+            let tmp = create_private_temp_dir("azcrate-")
+                .into_app_err("failed to create ephemeral TLS directory")?;
             let canonical = std::fs::canonicalize(tmp.path())
                 .into_app_err("failed to canonicalize ephemeral TLS directory")?;
             (canonical, Some(tmp))
@@ -76,7 +78,7 @@ pub fn prepare_tls(
 
     let ca_pem_path = if let Some(pem) = &ca_certificate_pem {
         let path = dir_path.join("azcrate-ca.pem");
-        std::fs::write(&path, pem).into_app_err("failed to write azcrate-ca.pem")?;
+        write_public_file(&path, pem.as_bytes()).into_app_err("failed to write azcrate-ca.pem")?;
         Some(path)
     } else {
         None
