@@ -8,6 +8,7 @@ Azcrate provides local **Azure Container Registry (ACR)** and **OCI Distribution
 - Push and pull ordinary container images with Podman or Docker without modifying global insecure-registry daemon settings.
 - Exercise ACR data-plane listing and metadata APIs (`/acr/v1/_catalog`, `/_tags`, `/_manifests`) against a deterministic local endpoint.
 - Inject deterministic faults (`429 Retry-After`, `503`, interrupted mid-stream downloads) and test opt-in local identity (Basic or Azguard/JWKS with `TestClock` expiry).
+- HTTPS with JWKS: exchange a validated identity token at `POST /oauth2/exchange`, then use a refresh grant at `POST /oauth2/token` or zero-GUID Basic authentication at `GET /oauth2/token`. An empty scope permits only the version probe; a single `repository:<name>:pull,push` scope requires the corresponding roles. No cross-repository mounts. In-memory grants expire on restart or source expiry, with a one-hour refresh limit and five-minute access limit.
 
 ## 2. Ownership boundaries
 
@@ -62,5 +63,5 @@ The rules are shared by the emulator family and come from `azuniverse-runtime` (
 
 ## 5. Explicit non-goals
 
-- `az acr login`, Azure CLI discovery, ARM control plane, registry provisioning, ACR Tasks, geo-replication, content trust/signing, vulnerability scanning, private endpoints, and cloud federation.
+- Full `az acr login` orchestration beyond the registry challenge and token exchange, Azure CLI discovery, ARM control plane, registry provisioning, ACR Tasks, geo-replication, content trust/signing, vulnerability scanning, private endpoints, and cloud federation.
 - Implementing a custom blob/manifest storage engine or inspecting Docker/Podman internal storage.

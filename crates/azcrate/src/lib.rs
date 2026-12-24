@@ -9,6 +9,7 @@ pub mod host_reg;
 pub mod launcher_exec;
 pub mod manifest_listings;
 pub mod metrics;
+mod oauth;
 pub mod oci_client;
 pub mod registry;
 pub mod request_guard;
@@ -329,7 +330,13 @@ pub async fn start_server(
         .with_status_fields(status_fields)
         .with_routes(ext_routes);
 
+    let oauth = if tls_bundle.is_some() && external_origin.is_https() {
+        oauth::Exchange::new(&options.access, &external_origin)
+    } else {
+        None
+    };
     let proxy_state = Arc::new(ProxyState {
+        oauth,
         upstream: upstream.clone(),
         external_origin: external_origin.clone(),
         guard,

@@ -49,6 +49,7 @@ pub struct ProxyState {
     /// Whether requests that remove stored content may reach the upstream registry.
     pub allow_upstream_deletes: bool,
     pub access: AccessPolicy,
+    pub(crate) oauth: Option<crate::oauth::Exchange>,
     pub faults: Option<Arc<Faults>>,
     pub clock: Arc<dyn Clock>,
     pub metrics: Arc<RegistryMetrics>,
@@ -107,7 +108,28 @@ pub async fn dispatch(State(state): State<Arc<ProxyState>>, req: Request<Body>) 
     state.metrics.inc_in_flight();
 
     // 1. Access control (anonymous by default; opt-in Basic / Azguard JWKS).
-    if let Err(denied) = state.access.authorize(&method, &path, req.headers()).await {
+    let authorization = if let Some(exchange) = &state.oauth {
+        if matches!(path.as_str(), "/oauth2/exchange" | "/oauth2/token") {
+            let mut resp = exchange.handle(req, state.clock.as_ref()).await;
+            attach_request_id(resp.headers_mut(), &request_id);
+            state.metrics.dec_in_flight();
+            record_done(
+                &state,
+                method.as_str(),
+                &path,
+                resp.status(),
+                started,
+                &request_id,
+            );
+            return resp;
+        }
+        exchange
+            .authorize(&state, &method, req.uri(), req.headers())
+            .await
+    } else {
+        state.access.authorize(&method, &path, req.headers()).await
+    };
+    if let Err(denied) = authorization {
         let mut resp = *denied;
         attach_request_id(resp.headers_mut(), &request_id);
         state.metrics.dec_in_flight();

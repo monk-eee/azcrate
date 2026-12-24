@@ -10,7 +10,7 @@ use azcrate_oci::access::{AccessOperation, RegistryRole, classify_operation, is_
 use azcrate_oci::oci::OciErrorEnvelope;
 use azuniverse_clock::TestClock;
 use azuniverse_faults::{Faults, RuleSpec};
-use azuniverse_identity::{RemoteJwksValidator, Validator, bearer};
+use azuniverse_identity::{Principal, Rejected, RemoteJwksValidator, Validator, bearer};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,24 @@ pub enum BearerValidator {
     Static(Arc<Validator>),
     /// Live JWKS fetched and auto-refreshed across key rotations from `--jwks-url`.
     Remote(Arc<RemoteJwksValidator>),
+}
+
+impl BearerValidator {
+    pub(crate) async fn validate(&self, token: &str) -> Result<Principal, Rejected> {
+        match self {
+            Self::Static(v) => v.validate(token),
+            Self::Remote(v) => v.validate(token).await,
+        }
+    }
+}
+
+pub(crate) fn registry_roles(principal: &Principal) -> Vec<RegistryRole> {
+    principal
+        .trusted_roles()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| RegistryRole::from_role_claim(r))
+        .collect()
 }
 
 /// Active data-plane access control policy.
@@ -118,23 +136,13 @@ impl AccessPolicy {
                     "bearer authentication is not enabled",
                 )));
             };
-            let principal = match validator {
-                BearerValidator::Static(v) => v.validate(token),
-                BearerValidator::Remote(v) => v.validate(token).await,
-            }
-            .map_err(|_| {
+            let principal = validator.validate(token).await.map_err(|_| {
                 Box::new(unauthorized_response(
                     realm,
                     "invalid or expired bearer token",
                 ))
             })?;
-            let roles: Vec<RegistryRole> = principal
-                .trusted_roles()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|r| RegistryRole::from_role_claim(r))
-                .collect();
-            return check_roles(&roles, op);
+            return check_roles(&registry_roles(&principal), op);
         }
 
         // 2. Try HTTP Basic fixture credentials (constant-time comparison).
@@ -192,7 +200,7 @@ fn check_roles(roles: &[RegistryRole], op: AccessOperation) -> Result<(), Box<Re
     }
 }
 
-fn unauthorized_response(realm: &str, message: &str) -> Response {
+pub(crate) fn unauthorized_response(realm: &str, message: &str) -> Response {
     let body = OciErrorEnvelope::single("UNAUTHORIZED", message);
     let mut resp = (StatusCode::UNAUTHORIZED, Json(body)).into_response();
     if let Ok(challenge) = HeaderValue::from_str(&format!("Bearer realm=\"{realm}\"")) {

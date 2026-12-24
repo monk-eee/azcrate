@@ -128,6 +128,13 @@ azcrate serve \
   --audience <registry-audience>
 ```
 
+With HTTPS and JWKS enabled, Azcrate advertises a Bearer challenge on `/v2/`.
+Use the registry's trusted HTTPS hostname on port 443 for Azure CLI clients.
+`POST /oauth2/exchange` accepts a validated local identity token. Use the
+returned refresh token as the password for ORAS with username
+`00000000-0000-0000-0000-000000000000`. The registry does not provide Azure
+CLI sign-in or ARM discovery. Use only synthetic identities and local DNS.
+
 - **Workbench UI Registry Explorer with [Azuniverse](https://github.com/monk-eee/azuniverse):** Export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010` before `azcrate serve` to auto-register into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) (`http://127.0.0.1:10010/ui`) — browse repositories, tags, manifests, and layers, inject deterministic faults (`429 Retry-After`, `503`, interrupted streams), and advance `TestClock` in lockstep with Azguard token expiry.
 - **One-command multi-service stack:** Pass `--with-azcrate` to the [Azuniverse local stack launcher](https://github.com/monk-eee/azuniverse/blob/main/docs/local-stack.md) (`python3 examples/local-stack/up.py --mode azguard --with-ui --with-azcrate`).
 

@@ -10,7 +10,7 @@ mod common;
 
 use azcrate::access::{AccessPolicy, BasicCredential, BearerValidator};
 use azcrate::oci_client::OciClient;
-use azcrate::upstream::{DEFAULT_HEADER_TIMEOUT, UpstreamClient};
+use azcrate::upstream::{DEFAULT_HEADER_TIMEOUT, UpstreamClient, read_bounded_body};
 use azcrate::{ServerOptions, start_server};
 use azcrate_oci::access::RegistryRole;
 use azcrate_oci::oci::{Origin, sha256_digest};
@@ -283,8 +283,8 @@ fn opt_in_local_identity_enforces_reader_writer_rbac_and_clock_expiry_without_lo
     let boot = BootOptions::new("local-identity");
     block_on_with(&boot, |_| async {
         let backend = common::MockOciBackend::start().await?;
-        let base_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_760_000_000);
-        let clock = Arc::new(TestClock::frozen(base_time));
+        // TLS clients check the generated certificate against wall time.
+        let clock = Arc::new(TestClock::frozen(SystemTime::now()));
 
         // Mint real ES256 tokens using Azuniverse's LocalIssuer (simulating Azguard/local issuer).
         let (signing_key, _) = SigningKey::generate()?;
@@ -325,7 +325,10 @@ fn opt_in_local_identity_enforces_reader_writer_rbac_and_clock_expiry_without_lo
             ..MintRequest::default()
         })?;
 
+        let dir = tempfile::tempdir()?;
         let mut opts = ServerOptions::ephemeral_http(backend.origin.clone());
+        opts.location = Some(dir.path().canonicalize()?);
+        opts.tls = Some(azuniverse_tls::Settings::Generate);
         opts.clock = clock.clone();
         opts.test_clock = Some(clock.clone());
         opts.access = AccessPolicy::Enforced {
@@ -340,16 +343,25 @@ fn opt_in_local_identity_enforces_reader_writer_rbac_and_clock_expiry_without_lo
         let server = start_server(opts, Shutdown::new()).await?;
 
         // Anonymous request rejected with 401 + WWW-Authenticate.
-        let anon = OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?;
+        let ca = server
+            .ca_pem_path
+            .as_deref()
+            .ok_or_else(|| AppError::new("missing test CA"))?;
+        let client = || {
+            OciClient::new(
+                server.external_origin.clone(),
+                &[ca],
+                DEFAULT_HEADER_TIMEOUT,
+            )
+        };
+        let anon = client()?;
         assert_eq!(anon.check_v2().await?, StatusCode::UNAUTHORIZED);
 
         // Writer pushes artifact via Bearer token.
-        let writer_client =
-            OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?
-                .with_authorization(HeaderValue::from_str(&format!(
-                    "Bearer {}",
-                    writer_token.access_token
-                ))?);
+        let writer_client = client()?.with_authorization(HeaderValue::from_str(&format!(
+            "Bearer {}",
+            writer_token.access_token
+        ))?);
         let payload = Bytes::from_static(b"rbac-verified-bundle");
         let built = build_oci_artifact_manifest(
             &payload,
@@ -373,12 +385,10 @@ fn opt_in_local_identity_enforces_reader_writer_rbac_and_clock_expiry_without_lo
             .await?;
 
         // Reader can pull via Bearer token, but is DENIED (403) on push.
-        let reader_client =
-            OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?
-                .with_authorization(HeaderValue::from_str(&format!(
-                    "Bearer {}",
-                    reader_token.access_token
-                ))?);
+        let reader_client = client()?.with_authorization(HeaderValue::from_str(&format!(
+            "Bearer {}",
+            reader_token.access_token
+        ))?);
         assert_eq!(
             reader_client
                 .get_blob("demo/sec", &built.layer_digest)
@@ -405,14 +415,163 @@ fn opt_in_local_identity_enforces_reader_writer_rbac_and_clock_expiry_without_lo
 
         // Basic reader credential also works for pull and is denied on push.
         let basic_auth = format!("Basic {}", STANDARD.encode("reader-user:secret-reader-pw"));
-        let basic_reader =
-            OciClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?
-                .with_authorization(HeaderValue::from_str(&basic_auth)?);
+        let basic_reader = client()?.with_authorization(HeaderValue::from_str(&basic_auth)?);
         assert_eq!(basic_reader.check_v2().await?, StatusCode::OK);
+
+        let service = server.external_origin.authority();
+        let (status, headers, _) = anon
+            .upstream()
+            .get_bounded(Method::GET, "/v2/", None)
+            .await?;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            headers[header::WWW_AUTHENTICATE],
+            format!("Bearer realm=\"https://{service}/oauth2/token\",service=\"{service}\"")
+        );
+        let exchange = format!(
+            "grant_type=access_token&service={service}&tenant=tenant&access_token={}",
+            reader_token.access_token
+        );
+        let result = post_form(&anon, "/oauth2/exchange", &exchange, StatusCode::OK).await?;
+        let wrong_audience = issuer.mint(&MintRequest {
+            audience: "https://other.test".to_owned(),
+            roles: vec!["AcrPull".to_owned()],
+            ..MintRequest::default()
+        })?;
+        post_form(
+            &anon,
+            "/oauth2/exchange",
+            &exchange.replace(&reader_token.access_token, &wrong_audience.access_token),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await?;
+        let refresh = result["refresh_token"]
+            .as_str()
+            .ok_or_else(|| AppError::new("missing refresh token"))?;
+        post_form(
+            &anon,
+            "/oauth2/exchange",
+            &exchange.replace(&service, "wrong.test"),
+            StatusCode::BAD_REQUEST,
+        )
+        .await?;
+        post_form(
+            &anon,
+            "/oauth2/exchange",
+            &format!("{exchange}bad"),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await?;
+        let request = format!(
+            "grant_type=refresh_token&service={service}&refresh_token={refresh}&scope=repository%3Ademo%2Fsec%3A"
+        );
+        let refresh_client =
+            client()?.with_authorization(HeaderValue::from_str(&format!("Bearer {refresh}"))?);
+        assert_eq!(refresh_client.check_v2().await?, StatusCode::UNAUTHORIZED);
+        let writer = post_form(
+            &anon,
+            "/oauth2/exchange",
+            &exchange.replace(&reader_token.access_token, &writer_token.access_token),
+            StatusCode::OK,
+        )
+        .await?;
+        let writer_refresh = writer["refresh_token"]
+            .as_str()
+            .ok_or_else(|| AppError::new("missing writer grant"))?;
+        let write = post_form(
+            &anon,
+            "/oauth2/token",
+            &format!("{}pull,push", request.replace(refresh, writer_refresh)),
+            StatusCode::OK,
+        )
+        .await?;
+        let write_access = write["access_token"]
+            .as_str()
+            .ok_or_else(|| AppError::new("missing writer token"))?;
+        let uploader =
+            client()?.with_authorization(HeaderValue::from_str(&format!("Bearer {write_access}"))?);
+        uploader
+            .push_blob_if_missing("demo/sec", Bytes::from_static(b"new layer"))
+            .await?;
+        post_form(
+            &anon,
+            "/oauth2/token",
+            &format!("{request}push"),
+            StatusCode::FORBIDDEN,
+        )
+        .await?;
+        let response = post_form(
+            &anon,
+            "/oauth2/token",
+            &format!("{request}pull"),
+            StatusCode::OK,
+        )
+        .await?;
+        let access = response["access_token"]
+            .as_str()
+            .ok_or_else(|| AppError::new("missing access token"))?;
+        let scoped =
+            client()?.with_authorization(HeaderValue::from_str(&format!("Bearer {access}"))?);
+        assert_eq!(
+            scoped.get_blob("demo/sec", &built.layer_digest).await?,
+            payload
+        );
+        for (method, path) in [
+            (Method::GET, "/v2/demo/sec/other/manifests/latest"),
+            (Method::GET, "/v2/_catalog"),
+            (Method::POST, "/v2/demo/sec/blobs/uploads/"),
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(
+                header::AUTHORIZATION,
+                HeaderValue::from_str(&format!("Bearer {access}"))?,
+            );
+            let denied = anon
+                .upstream()
+                .send_streaming(method, path, h, axum::body::Body::empty())
+                .await?;
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        }
+        let mut login = HeaderMap::new();
+        let password = STANDARD.encode(format!("00000000-0000-0000-0000-000000000000:{refresh}"));
+        login.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Basic {password}"))?,
+        );
+        let probe = anon
+            .upstream()
+            .send_streaming(
+                Method::GET,
+                &format!("/oauth2/token?service={service}"),
+                login,
+                axum::body::Body::empty(),
+            )
+            .await?;
+        assert_eq!(probe.status(), StatusCode::OK);
+        let probe: serde_json::Value =
+            serde_json::from_slice(&read_bounded_body(probe.into_body(), 4096).await?)?;
+        let probe = probe["token"]
+            .as_str()
+            .ok_or_else(|| AppError::new("missing probe token"))?;
+        let ping = client()?.with_authorization(HeaderValue::from_str(&format!("Bearer {probe}"))?);
+        assert_eq!(ping.check_v2().await?, StatusCode::OK);
+        assert!(
+            ping.get_blob("demo/sec", &built.layer_digest)
+                .await
+                .is_err()
+        );
 
         // Advance TestClock past token lifetime (300s) -> reader Bearer token is now expired (401)!
         clock.advance(Duration::from_secs(301));
         assert_eq!(reader_client.check_v2().await?, StatusCode::UNAUTHORIZED);
+        assert_eq!(scoped.check_v2().await?, StatusCode::UNAUTHORIZED);
+        post_form(
+            &anon,
+            "/oauth2/token",
+            &format!("{request}pull"),
+            StatusCode::UNAUTHORIZED,
+        )
+        .await?;
 
         // Verify admin /requests log contains ZERO credentials or secret passwords.
         let admin_origin = Origin::parse(&format!("http://{}", server.admin_addr))?;
@@ -424,6 +583,16 @@ fn opt_in_local_identity_enforces_reader_writer_rbac_and_clock_expiry_without_lo
         let text = String::from_utf8_lossy(&body);
         assert!(!text.contains(&reader_token.access_token));
         assert!(!text.contains(&writer_token.access_token));
+        for secret in [
+            access,
+            refresh,
+            probe,
+            &password,
+            writer_refresh,
+            write_access,
+        ] {
+            assert!(!text.contains(secret));
+        }
         assert!(!text.contains("secret-reader-pw"));
         assert!(!text.contains("_state="));
 
@@ -434,6 +603,33 @@ fn opt_in_local_identity_enforces_reader_writer_rbac_and_clock_expiry_without_lo
         backend.stop().await;
         Ok::<(), AppError>(())
     })?
+}
+
+async fn post_form(
+    client: &OciClient,
+    path: &str,
+    form: &str,
+    expected: StatusCode,
+) -> Result<serde_json::Value, AppError> {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-www-form-urlencoded"),
+    );
+    let resp = client
+        .upstream()
+        .send_streaming(
+            Method::POST,
+            path,
+            headers,
+            axum::body::Body::from(form.to_owned()),
+        )
+        .await?;
+    assert_eq!(resp.status(), expected);
+    assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+    Ok(serde_json::from_slice(
+        &read_bounded_body(resp.into_body(), 4096).await?,
+    )?)
 }
 
 #[test]
