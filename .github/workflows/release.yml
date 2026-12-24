@@ -1,5 +1,7 @@
 name: Release
 
+# Started by hand, this is a preview: it builds and tests everything. A tag
+# publishes the exact files that a passed preview of the same commit tested.
 on:
   push:
     tags: ['v*']
@@ -33,6 +35,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   audits:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -111,39 +114,80 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # Built once from the archives. A tag publishes this exact image.
   image:
-    name: Container image (${{ matrix.arch }})
     needs: [metadata, archives]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            arch: amd64
-            target: x86_64-unknown-linux-gnu
-          - runner: ubuntu-24.04-arm
-            arch: arm64
-            target: aarch64-unknown-linux-gnu
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     env:
       RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+      IMAGE: ghcr.io/monk-eee/azcrate
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: native-${{ matrix.target }}
+          pattern: native-*-unknown-linux-gnu
           path: dist
-      - name: Build the image from the release archive and start it
+          merge-multiple: true
+      - name: Stage the archived binaries, not a second build
         shell: bash
         run: |
           set -euo pipefail
           install -d -m 0700 prebuilt/data
-          mkdir -p "prebuilt/linux/${{ matrix.arch }}"
-          tar -xzf "dist/azcrate-${RELEASE_VERSION}-${{ matrix.target }}.tar.gz" -C "prebuilt/linux/${{ matrix.arch }}" azcrate
-          docker build --target prebuilt -t azcrate:candidate .
+          for pair in amd64:x86_64 arm64:aarch64; do
+            dest="prebuilt/linux/${pair%:*}"
+            mkdir -p "$dest"
+            tar -xzf "dist/azcrate-${RELEASE_VERSION}-${pair#*:}-unknown-linux-gnu.tar.gz" -C "$dest" azcrate
+          done
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          target: prebuilt
+          platforms: linux/amd64,linux/arm64
+          push: false
+          outputs: type=oci,dest=azcrate.oci.tar
+          tags: ${{ env.IMAGE }}:${{ env.RELEASE_VERSION }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          sbom: true
+          provenance: mode=max
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: image-candidate
+          path: azcrate.oci.tar
+          if-no-files-found: error
+          compression-level: 0
+
+  image-smoke:
+    name: Container image (${{ matrix.arch }})
+    needs: [metadata, image]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: amd64}
+          - {runner: ubuntu-24.04-arm, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: image-candidate
+      - name: Start the image on this architecture
+        env:
+          ARCH: ${{ matrix.arch }}
+          RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+          skopeo --override-arch "$ARCH" copy oci-archive:azcrate.oci.tar docker-daemon:azcrate:candidate
+          test "$(docker image inspect --format '{{.Architecture}}' azcrate:candidate)" = "$ARCH"
           python3 packaging/check_image.py --image azcrate:candidate --version "$RELEASE_VERSION"
 
   bundle:
@@ -193,9 +237,57 @@ jobs:
           python3 scripts/extract-release-notes.py --version "$RELEASE_VERSION" --output release-notes.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ${{ github.event_name == 'workflow_dispatch' && 'release-preview' || 'release-bundle' }}
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+      # Last, so that rerunning a failed job never uploads these files twice.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-preview
           path: dist/*
           if-no-files-found: error
+
+  tested:
+    name: Fetch the files that a preview of this commit tested
+    if: github.event_name == 'push'
+    needs: metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      by: ${{ steps.fetch.outputs.by }}
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: fetch
+        run: |
+          set -euo pipefail
+          by=$(python3 scripts/preview.py --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" \
+            --version "$RELEASE_VERSION" --output dist --image azcrate.oci.tar --unlisted azcrate.rb)
+          echo "$by" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "by=$by" >> "$GITHUB_OUTPUT"
+      - name: Check the version inside the binary
+        run: |
+          tar -xzf "dist/azcrate-$RELEASE_VERSION-x86_64-unknown-linux-gnu.tar.gz" azcrate
+          test "$(./azcrate --version)" = "azcrate $RELEASE_VERSION"
+      - run: python3 scripts/extract-release-notes.py --version "$RELEASE_VERSION" --output release-notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-bundle
+          path: dist/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: image-candidate
+          path: azcrate.oci.tar
+          if-no-files-found: error
+          compression-level: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-notes
@@ -203,8 +295,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [metadata, bundle, image]
-    if: github.event_name == 'push'
+    needs: [metadata, tested]
     runs-on: ubuntu-24.04
     outputs:
       digest: ${{ steps.image.outputs.digest }}
@@ -222,7 +313,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Rerunning every job makes a different build. A failed lookup stops here too.
+          # A later preview of this commit is a different build. A failed lookup stops here too.
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft | not) | .tag_name')
           if grep -Fxq "$GITHUB_REF_NAME" <<< "$releases"; then
             echo "::error::$GITHUB_REF_NAME is already released. Publish a new version instead"
@@ -239,38 +330,28 @@ jobs:
         with:
           name: release-notes
           path: release-notes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: image-candidate
       - working-directory: dist
         run: sha256sum --check SHA256SUMS
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: dist/*
-      - name: Stage verified Linux release binaries for BuildKit
-        shell: bash
-        run: |
-          set -euo pipefail
-          install -d -m 0700 prebuilt/data
-          for pair in amd64:x86_64 arm64:aarch64; do
-            dest="prebuilt/linux/${pair%:*}"
-            mkdir -p "$dest"
-            tar -xzf "dist/azcrate-${RELEASE_VERSION}-${pair#*:}-unknown-linux-gnu.tar.gz" -C "$dest" azcrate
-          done
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - id: image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
-        with:
-          context: .
-          target: prebuilt
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ env.IMAGE }}:${{ env.RELEASE_VERSION }}
-          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          sbom: true
-          provenance: mode=max
+        name: Publish the tested image under its version
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo
+          skopeo copy --all --preserve-digests --digestfile digest.txt \
+            oci-archive:azcrate.oci.tar "docker://$IMAGE:$RELEASE_VERSION"
+          echo "digest=$(cat digest.txt)" >> "$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-name: ${{ env.IMAGE }}
@@ -279,6 +360,7 @@ jobs:
       - name: Publish tagged GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
+          TESTED_BY: ${{ needs.tested.outputs.by }}
         shell: bash
         run: |
           set -euo pipefail
@@ -286,7 +368,7 @@ jobs:
           if [[ "$RELEASE_VERSION" == *-* ]]; then
             flags+=(--prerelease)
           fi
-          notes=$(cat release-notes/release-notes.md)
+          notes=$(cat release-notes/release-notes.md; printf '\n%s\n' "$TESTED_BY")
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --notes "$notes" --generate-notes \
             --title "Azcrate $RELEASE_VERSION" "${flags[@]}" dist/*
