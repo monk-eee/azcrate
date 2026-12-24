@@ -2,7 +2,7 @@ name: Nightly quality
 
 on:
   schedule:
-    - cron: '37 3 * * *'
+    - cron: '15 12 * * *'
   workflow_dispatch:
     inputs:
       package:

@@ -67,3 +67,10 @@ pull request.
    preview, if the preview's files have expired (after 90 days) or if the version is
    already released. The release page links to the preview, because the signed
    provenance names the tag's run, which only fetched the files.
+4. Publish the crates once that release is finished:
+
+   ```sh
+   gh workflow run publish-crates.yml --ref vX.Y.Z -f dry_run=false -f auth_mode=bootstrap_token
+   ```
+
+   It stops if it isn't started from the tag, or if the tag's release didn't succeed.
