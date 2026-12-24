@@ -22,7 +22,7 @@ ORAS / OCI client / Podman / Docker / Azure SDK
 | Path | Role |
 | --- | --- |
 | [`crates/azcrate-oci`](crates/azcrate-oci/README.md) | Pure protocol library (no `tokio`/`axum`): OCI validation, `map_location`/`map_link`, hop-by-hop filtering, ACR models & pagination, seed schema, RBAC scope classification, container ownership validation |
-| [`crates/azcrate`](crates/azcrate/README.md) | Executable & library on `azuniverse-* =0.3.7`: `arty` HTTP/HTTPS servers, streaming Hyper proxy (`registry.rs`), ACR handlers (`acr_handler.rs`), faults & identity (`access.rs`), seed runner (`seed_runner.rs`), and shell-free launcher (`launcher_exec.rs`) |
+| [`crates/azcrate`](crates/azcrate/README.md) | Executable & library on `azuniverse-* =0.3.9`: `arty` HTTP/HTTPS servers, streaming Hyper proxy (`registry.rs`), ACR handlers (`acr_handler.rs`), faults & identity (`access.rs`), seed runner (`seed_runner.rs`), and shell-free launcher (`launcher_exec.rs`) |
 | [`crates/azcrate/tests`](crates/azcrate/tests/oci_conformance.rs) | Offline + optional live OCI conformance, 256 MiB streaming RSS proof, ACR/faults/identity, and seeding/readiness integration tests |
 | [`fstop/`](fstop/pack.yaml) & [`smokey/`](smokey/suite.yaml) | Declarative FSTOP v1 pack and Smokey startup smoke suite |
 | [`docs/`](docs/specs/azcrate.md) | Product specification, control experiment report, and ADRs |

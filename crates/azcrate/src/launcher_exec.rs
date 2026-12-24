@@ -11,6 +11,7 @@ use azcrate_oci::launcher::{
     build_volume_create_args, probe_order, validate_pinned_image, verify_owned_container,
 };
 use azcrate_oci::oci::sha256_hex;
+use azuniverse_runtime::prepare_data_dir;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -84,7 +85,8 @@ pub fn start_owned(
     let image = image_ref.unwrap_or(PINNED_DISTRIBUTION_IMAGE);
     validate_pinned_image(image)?;
 
-    std::fs::create_dir_all(location).map_err(|e| LauncherError::StateIo {
+    // `azcrate serve` keeps its keys in the same folder later.
+    prepare_data_dir(location).map_err(|e| LauncherError::StateIo {
         path: location.display().to_string(),
         detail: e.to_string(),
     })?;

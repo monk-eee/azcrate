@@ -1,6 +1,7 @@
 //! TLS identity loading over `azuniverse-tls`.
 
-use azuniverse_tls::{PreparedTls, Settings};
+use azuniverse_runtime::{create_private_temp_dir, prepare_data_dir, write_public_file};
+use azuniverse_tls::{CA_BUNDLE_NAME, PreparedTls, Settings, TlsError};
 use ohno::{AppError, IntoAppError as _};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -31,12 +32,13 @@ pub fn prepare_tls(
 ) -> Result<TlsBundle, AppError> {
     let (dir_path, temp_dir) = match data_dir {
         Some(dir) => {
-            std::fs::create_dir_all(dir)
+            prepare_data_dir(dir)
                 .into_app_err("failed to create Azcrate data directory for TLS")?;
             (dir.to_path_buf(), None)
         }
         None => {
-            let tmp = TempDir::new().into_app_err("failed to create ephemeral TLS directory")?;
+            let tmp = create_private_temp_dir("azcrate-")
+                .into_app_err("failed to create ephemeral TLS directory")?;
             let canonical = std::fs::canonicalize(tmp.path())
                 .into_app_err("failed to canonicalize ephemeral TLS directory")?;
             (canonical, Some(tmp))
@@ -62,12 +64,21 @@ pub fn prepare_tls(
         ca_certificate_pem,
     } = settings
         .build(&dir_path, &sans, now)
+        .map_err(|error| match error {
+            // Azcrate 0.1.5 and earlier dated the authority with the test clock.
+            TlsError::InvalidTime => AppError::new(format!(
+                "the local certificate authority in {} has the wrong date or has expired. To \
+                 fix this, delete that file, start azcrate again and trust the new certificate",
+                dir_path.join(CA_BUNDLE_NAME).display()
+            )),
+            error => AppError::new(error),
+        })
         .into_app_err("failed to prepare TLS identity via azuniverse-tls")?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
 
     let ca_pem_path = if let Some(pem) = &ca_certificate_pem {
         let path = dir_path.join("azcrate-ca.pem");
-        std::fs::write(&path, pem).into_app_err("failed to write azcrate-ca.pem")?;
+        write_public_file(&path, pem.as_bytes()).into_app_err("failed to write azcrate-ca.pem")?;
         Some(path)
     } else {
         None

@@ -43,7 +43,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tracing::{info, warn};
@@ -205,7 +205,8 @@ pub async fn start_server(
         let location = options.location.clone();
         let bind = options.bind;
         let hosts = options.tls_hosts.clone();
-        let now = options.clock.now();
+        // Clients check the certificate with the real time, whatever the test clock says.
+        let now = SystemTime::now();
         let bundle = spawn_blocking(move || {
             prepare_tls(&tls_settings, location.as_deref(), bind, &hosts, now)
         })

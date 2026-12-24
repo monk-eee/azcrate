@@ -6,7 +6,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
@@ -17,18 +17,18 @@ publish = ["crates-io"]
 
 [workspace.dependencies]
 # Internal workspace crate (exact versioned path pin for publish readiness).
-azcrate-oci = { version = "=0.1.5", path = "crates/azcrate-oci" }
+azcrate-oci = { version = "=0.1.6", path = "crates/azcrate-oci" }
 
 # Published Azuniverse platform crates (exact pins; never git dependencies).
-azuniverse-clock = { version = "=0.3.7", default-features = false }
-azuniverse-faults = { version = "=0.3.7" }
-azuniverse-http = { version = "=0.3.7" }
-azuniverse-identity = { version = "=0.3.7" }
-azuniverse-runtime = { version = "=0.3.7", features = ["tls"] }
-azuniverse-seed = { version = "=0.3.7", default-features = false }
-azuniverse-testkit = { version = "=0.3.7" }
-azuniverse-tls = { version = "=0.3.7" }
-azuniverse-trace = { version = "=0.3.7" }
+azuniverse-clock = { version = "=0.3.9", default-features = false }
+azuniverse-faults = { version = "=0.3.9" }
+azuniverse-http = { version = "=0.3.9" }
+azuniverse-identity = { version = "=0.3.9" }
+azuniverse-runtime = { version = "=0.3.9", features = ["tls"] }
+azuniverse-seed = { version = "=0.3.9", default-features = false }
+azuniverse-testkit = { version = "=0.3.9" }
+azuniverse-tls = { version = "=0.3.9" }
+azuniverse-trace = { version = "=0.3.9" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio"] }
 base64 = "0.23"
