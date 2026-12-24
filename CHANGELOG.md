@@ -4,6 +4,8 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-24
+
 Upgrade if other people have an account on the same Windows computer, or if you use `--test-clock`. You don't have to change any settings.
 
 ### Security
