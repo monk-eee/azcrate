@@ -10,7 +10,7 @@ Upgrade if other people have an account on the same Windows computer, or if you 
 
 - **On Windows, the key of the local certificate authority is now private to you.** You are affected only if other people have an account on the same computer and the data folder is outside your own user folder, for example on `D:`. They could read and replace `local-ca.pem`. With that key, someone can make certificates that every program accepts where you trusted Azcrate's certificate. On Linux and macOS, only you could open this file before too.
   - The next start makes an existing `local-ca.pem` private. A data folder that Azcrate creates from now on is private as a whole.
-  - **If you see "other users of this computer can add and rename files in ...",** stop Azcrate and run the command in that warning, or move the data to your user folder. Azcrate doesn't change an existing folder by itself.
+  - **If you see "other users of this computer can add and rename files in ...",** stop Azcrate and run the command in that warning. In the default log format, it has extra backslashes; start Azcrate with `--log-format text` to copy it. Or copy the folder into your user folder, use the copy and delete the old one. Don't move it, because a moved folder keeps its old permissions. If you don't trust the other users, start with a new, empty folder there instead, because a copy keeps anything they changed. Azcrate doesn't change an existing folder by itself.
   - **If someone you don't trust could already have read the key,** replace it: stop Azcrate, delete `local-ca.pem` in the data folder and start Azcrate again. Remove the old certificate wherever you trusted it, and trust the new one.
 
 ### Fixed
