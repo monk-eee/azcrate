@@ -4,6 +4,11 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **ACR-compatible data-plane login.** With HTTPS and `--auth jwks`, Azcrate answers with ACR's Bearer challenge. `/oauth2/exchange` swaps a validated Entra ID token for a 3-hour refresh token, and `/oauth2/token` issues 75-minute access tokens limited by the requested scope and caller's roles. With `--location`, the signing key survives restarts; remove it while stopped and restart to invalidate all issued tokens. Azure CLI registry discovery remains outside Azcrate.
+- **`--anonymous-pull`** lets clients pull without credentials, as ACR's anonymous pull does. It needs `--tls` and `--auth jwks`.
+
 ## [0.1.6] - 2026-12-24
 
 Upgrade if other people have an account on the same Windows computer, or if you use `--test-clock`. You don't have to change any settings.

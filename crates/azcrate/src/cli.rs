@@ -168,6 +168,10 @@ struct ServeCmd {
     /// Accepted JWT audience(s) for `--auth jwks` (repeatable).
     #[arg(long = "audience", value_name = "AUDIENCE")]
     audiences: Vec<String>,
+    /// Let the ACR token service give pull tokens to callers without credentials, like
+    /// ACR's anonymous pull. Needs HTTPS and `--auth jwks`.
+    #[arg(long)]
+    anonymous_pull: bool,
     /// Answer `503` when more than this many requests wait for a response at once. No limit
     /// unless set.
     #[arg(long, value_name = "REQUESTS")]
@@ -429,6 +433,7 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
             allow_upstream_deletes,
             seed_file: runtime.seed,
             access,
+            anonymous_pull: cmd.anonymous_pull,
             faults,
             clock,
             test_clock,

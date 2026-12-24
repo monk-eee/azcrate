@@ -87,6 +87,8 @@ pub struct ServerOptions {
     pub seed_file: Option<PathBuf>,
     /// Optional access policy (`AccessPolicy::Anonymous` by default).
     pub access: AccessPolicy,
+    /// Let the ACR token service give pull tokens to callers without credentials.
+    pub anonymous_pull: bool,
     /// Optional opt-in fault engine.
     pub faults: Option<Arc<Faults>>,
     /// Clock used for token validation and request timestamps.
@@ -121,6 +123,7 @@ impl ServerOptions {
             allow_upstream_deletes: false,
             seed_file: None,
             access: AccessPolicy::Anonymous,
+            anonymous_pull: false,
             faults: None,
             clock: Arc::new(SystemClock),
             test_clock: None,
@@ -330,11 +333,36 @@ pub async fn start_server(
         .with_status_fields(status_fields)
         .with_routes(ext_routes);
 
-    let oauth = if tls_bundle.is_some() && external_origin.is_https() {
-        oauth::Exchange::new(&options.access, &external_origin)
+    let oauth = if tls_bundle.is_some()
+        && external_origin.is_https()
+        && let AccessPolicy::Enforced {
+            bearer_validator: Some(entra),
+            ..
+        } = &options.access
+    {
+        let location = options.location.clone();
+        let keys = spawn_blocking(move || oauth::load_signing_keys(location.as_deref()))
+            .await
+            .into_app_err("ACR token key task cancelled")?
+            .map_err(|e| AppError::new(format!("failed to prepare the ACR token key: {e}")))?;
+        Some(
+            oauth::Exchange::new(
+                entra.clone(),
+                &external_origin,
+                keys,
+                Arc::clone(&options.clock),
+                options.anonymous_pull,
+            )
+            .map_err(|e| AppError::new(format!("failed to start the ACR token service: {e}")))?,
+        )
     } else {
         None
     };
+    if options.anonymous_pull && oauth.is_none() {
+        return Err(AppError::new(
+            "--anonymous-pull needs the ACR token service: HTTPS with --auth jwks",
+        ));
+    }
     let proxy_state = Arc::new(ProxyState {
         oauth,
         upstream: upstream.clone(),

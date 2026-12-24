@@ -30,7 +30,7 @@ azuniverse-testkit = { version = "=0.3.9" }
 azuniverse-tls = { version = "=0.3.9" }
 azuniverse-trace = { version = "=0.3.9" }
 
-axum = { version = "0.8", default-features = false, features = ["form", "http1", "http2", "json", "query", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio"] }
 base64 = "0.23"
 bolero = "0.13"
 bytes = "1"

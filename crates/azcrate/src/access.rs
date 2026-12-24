@@ -97,6 +97,17 @@ pub enum AccessPolicy {
 }
 
 impl AccessPolicy {
+    /// The role of the configured Basic credential `user`:`pass`, if any.
+    pub(crate) fn basic_role(&self, user: &str, pass: &str) -> Option<RegistryRole> {
+        let Self::Enforced { basic_users, .. } = self else {
+            return None;
+        };
+        basic_users
+            .iter()
+            .find(|cred| cred.matches(user, pass))
+            .map(|cred| cred.role)
+    }
+
     /// Evaluates whether the incoming request is allowed to execute `method` on `path`.
     ///
     /// Returns `Ok(())` when permitted, or a ready-to-send OCI `401`/`403` error response
@@ -108,9 +119,9 @@ impl AccessPolicy {
         headers: &HeaderMap,
     ) -> Result<(), Box<Response>> {
         let Self::Enforced {
-            basic_users,
             bearer_validator,
             realm,
+            ..
         } = self
         else {
             return Ok(());
@@ -146,32 +157,18 @@ impl AccessPolicy {
         }
 
         // 2. Try HTTP Basic fixture credentials (constant-time comparison).
-        if let Some(encoded) = raw_auth
-            .strip_prefix("Basic ")
-            .or_else(|| raw_auth.strip_prefix("basic "))
+        if raw_auth
+            .get(..6)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("basic "))
         {
-            let Ok(decoded) = STANDARD.decode(encoded.trim()) else {
+            let Some((user, pass)) = basic_credentials(raw_auth) else {
                 return Err(Box::new(unauthorized_response(
                     realm,
                     "malformed basic authorization header",
                 )));
             };
-            let Ok(text) = std::str::from_utf8(&decoded) else {
-                return Err(Box::new(unauthorized_response(
-                    realm,
-                    "malformed basic authorization header",
-                )));
-            };
-            let Some((user, pass)) = text.split_once(':') else {
-                return Err(Box::new(unauthorized_response(
-                    realm,
-                    "malformed basic authorization header",
-                )));
-            };
-            for cred in basic_users {
-                if cred.matches(user, pass) {
-                    return check_roles(&[cred.role], op);
-                }
+            if let Some(role) = self.basic_role(&user, &pass) {
+                return check_roles(&[role], op);
             }
             return Err(Box::new(unauthorized_response(
                 realm,
@@ -184,6 +181,17 @@ impl AccessPolicy {
             "unsupported authorization scheme",
         )))
     }
+}
+
+/// The user and password of a `Basic` authorization header.
+pub(crate) fn basic_credentials(authorization: &str) -> Option<(String, String)> {
+    let (scheme, encoded) = authorization.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let decoded = STANDARD.decode(encoded.trim()).ok()?;
+    let (user, pass) = std::str::from_utf8(&decoded).ok()?.split_once(':')?;
+    Some((user.to_owned(), pass.to_owned()))
 }
 
 fn check_roles(roles: &[RegistryRole], op: AccessOperation) -> Result<(), Box<Response>> {
@@ -200,7 +208,7 @@ fn check_roles(roles: &[RegistryRole], op: AccessOperation) -> Result<(), Box<Re
     }
 }
 
-pub(crate) fn unauthorized_response(realm: &str, message: &str) -> Response {
+fn unauthorized_response(realm: &str, message: &str) -> Response {
     let body = OciErrorEnvelope::single("UNAUTHORIZED", message);
     let mut resp = (StatusCode::UNAUTHORIZED, Json(body)).into_response();
     if let Ok(challenge) = HeaderValue::from_str(&format!("Bearer realm=\"{realm}\"")) {

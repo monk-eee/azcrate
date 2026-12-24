@@ -110,7 +110,7 @@ pub async fn dispatch(State(state): State<Arc<ProxyState>>, req: Request<Body>) 
     // 1. Access control (anonymous by default; opt-in Basic / Azguard JWKS).
     let authorization = if let Some(exchange) = &state.oauth {
         if matches!(path.as_str(), "/oauth2/exchange" | "/oauth2/token") {
-            let mut resp = exchange.handle(req, state.clock.as_ref()).await;
+            let mut resp = exchange.handle(req, &state.access).await;
             attach_request_id(resp.headers_mut(), &request_id);
             state.metrics.dec_in_flight();
             record_done(
@@ -124,7 +124,7 @@ pub async fn dispatch(State(state): State<Arc<ProxyState>>, req: Request<Body>) 
             return resp;
         }
         exchange
-            .authorize(&state, &method, req.uri(), req.headers())
+            .authorize(&state.access, &method, req.uri(), req.headers())
             .await
     } else {
         state.access.authorize(&method, &path, req.headers()).await

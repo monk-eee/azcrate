@@ -433,7 +433,13 @@ async fn handle_backend(
             return resp;
         }
         if method == Method::PUT {
-            let expected_digest = query_param(&query, "digest").unwrap_or_default();
+            let Some(expected_digest) = query_param(&query, "digest").and_then(|value| {
+                percent_encoding::percent_decode_str(value)
+                    .decode_utf8()
+                    .ok()
+            }) else {
+                return oci_err(StatusCode::BAD_REQUEST, "DIGEST_INVALID", "invalid digest");
+            };
             let Ok(mut data) = state.data.lock() else {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             };

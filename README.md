@@ -128,12 +128,24 @@ azcrate serve \
   --audience <registry-audience>
 ```
 
-With HTTPS and JWKS enabled, Azcrate advertises a Bearer challenge on `/v2/`.
-Use the registry's trusted HTTPS hostname on port 443 for Azure CLI clients.
-`POST /oauth2/exchange` accepts a validated local identity token. Use the
-returned refresh token as the password for ORAS with username
-`00000000-0000-0000-0000-000000000000`. The registry does not provide Azure
-CLI sign-in or ARM discovery. Use only synthetic identities and local DNS.
+With HTTPS and JWKS enabled, Azcrate runs ACR's data-plane token service:
+`/v2/` answers with ACR's Bearer challenge, `POST /oauth2/exchange` swaps a
+validated Entra ID token from Azguard for a 3-hour refresh token, and
+`/oauth2/token` issues 75-minute access tokens limited to the requested
+repositories and the caller's roles. Pass the refresh token to Docker, Podman
+or ORAS with `--password-stdin` and username
+`00000000-0000-0000-0000-000000000000`. `--anonymous-pull` lets anyone who can
+reach the registry pull from any repository, but not list the catalog or push.
+
+To use `az acr login -n <name>` in a local stack, the Azure CLI must already
+have a local cloud/profile that can discover the registry authority and acquire
+a token from Azguard for the configured registry audience. Azcrate does not
+provide ARM discovery. The CLI must trust the registry's HTTPS certificate and
+the Bearer realm must match the discovered authority. Normal login also needs
+Docker or `DOCKER_COMMAND=podman`; `--expose-token` does not. Its `accessToken`
+field contains the **refresh token**, not a bearer token for registry requests.
+Use only synthetic identities and local DNS. See the
+[token service specification](docs/specs/azcrate.md#43-acr-token-service-oauth2).
 
 - **Workbench UI Registry Explorer with [Azuniverse](https://github.com/monk-eee/azuniverse):** Export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010` before `azcrate serve` to auto-register into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) (`http://127.0.0.1:10010/ui`) — browse repositories, tags, manifests, and layers, inject deterministic faults (`429 Retry-After`, `503`, interrupted streams), and advance `TestClock` in lockstep with Azguard token expiry.
 - **One-command multi-service stack:** Pass `--with-azcrate` to the [Azuniverse local stack launcher](https://github.com/monk-eee/azuniverse/blob/main/docs/local-stack.md) (`python3 examples/local-stack/up.py --mode azguard --with-ui --with-azcrate`).
