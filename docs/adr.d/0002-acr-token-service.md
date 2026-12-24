@@ -1,6 +1,6 @@
 # ADR-0002: Signed ACR token service for `az acr login`, Docker, Podman and ORAS
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-24
 
 ## Context

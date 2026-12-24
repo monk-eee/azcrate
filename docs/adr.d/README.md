@@ -19,4 +19,4 @@ Keep each status identical here and in the record. The
 | Record | Status |
 | --- | --- |
 | [ADR-0001: Pinned Distribution 3.0.0 backend, streaming Azcrate facade, ACR data subset, and 10060 port block](0001-distribution-backend-and-azcrate-facade.md) | Accepted |
-| [ADR-0002: Signed ACR token service for `az acr login`, Docker, Podman and ORAS](0002-acr-token-service.md) | Proposed |
+| [ADR-0002: Signed ACR token service for `az acr login`, Docker, Podman and ORAS](0002-acr-token-service.md) | Accepted |

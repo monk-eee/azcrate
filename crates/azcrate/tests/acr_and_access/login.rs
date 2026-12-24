@@ -26,7 +26,12 @@ use ohno::AppError;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+// Token time is fixed; the server's TLS certificate still uses wall time.
+fn token_epoch() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+}
 
 const AUDIENCE: &str = "https://containerregistry.azure.net";
 const TOKEN_USER: &str = "00000000-0000-0000-0000-000000000000";
@@ -298,8 +303,7 @@ fn acr_login_exchanges_validated_entra_tokens_for_scoped_acr_tokens() -> Result<
     let boot = BootOptions::new("acr-login");
     block_on_with(&boot, |_| async {
         let backend = common::MockOciBackend::start().await?;
-        // TLS clients check the generated certificate against wall time.
-        let clock = Arc::new(TestClock::frozen(SystemTime::now()));
+        let clock = Arc::new(TestClock::frozen(token_epoch()));
         let (_, der) = SigningKey::generate()?;
         let entra = Entra::new(&der, "https://azguard.local", 4 * 3600, &clock)?;
         let short_lived = Entra::new(&der, "https://azguard.local", 60, &clock)?;
@@ -733,7 +737,7 @@ fn anonymous_pull_issues_pull_only_tokens_without_credentials() -> Result<(), Ap
     block_on_with(&boot, |_| async {
         let backend = common::MockOciBackend::start().await?;
         backend.add_tags([("demo/app".to_owned(), "1.0".to_owned())]);
-        let clock = Arc::new(TestClock::frozen(SystemTime::now()));
+        let clock = Arc::new(TestClock::frozen(token_epoch()));
         let (_, der) = SigningKey::generate()?;
         let entra = Entra::new(&der, "https://azguard.local", 3600, &clock)?;
         let dir = tempfile::tempdir()?;
