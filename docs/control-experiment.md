@@ -44,6 +44,6 @@ Bare CNCF Distribution `3.0.0` satisfies M1 OCI storage and ORAS mechanics, conf
 | Platform / target | Status | Notes |
 | --- | --- | --- |
 | Windows `x86_64` host + Linux `amd64` Podman 6.2.1 VM (`registry:3.0.0` + `oras:v1.2.3`) | Passed | Unit, integration, 256 MiB streaming RSS (`2–3 MiB` delta), live Distribution `3.0.0` + ORAS `v1.2.3`, and `fstop pack check` verified |
-| Linux `amd64` (GitHub Actions `ubuntu-latest`) | Configured in CI | Required `oci-live-integration` + 3-OS Rust & audit matrix in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) |
+| Linux `amd64` (GitHub Actions `ubuntu-latest`) | Configured in CI | Required `oci-live-integration` + Linux/Windows Rust & audit matrix in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) and [`rust.yml`](../.github/workflows/rust.yml) |
 | Linux `arm64` | Untested locally | Pinned Distribution `3.0.0` and ORAS `v1.2.3` multi-arch indexes include `linux/arm64` manifests |
-| macOS `arm64` / `x86_64` | Configured in CI | Included in `rust.yml` and `audits` matrices; live engine lane untested locally |
+| macOS `arm64` / `x86_64` | Configured in CI | `x86_64` (`macos-15-intel`) Rust & audit checks run nightly, on PRs labelled `mac`, and on tags; the release preview runs the `arm64` archive's tests on `macos-15`; live engine lane untested locally |

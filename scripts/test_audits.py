@@ -98,6 +98,41 @@ class DocsTests(FixtureTests):
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("missing anchor #same-2", errors[0])
 
+    def write_manifest(self, version: str = "1.2.3", pin: str = "=0.3.7") -> None:
+        self.write(
+            "Cargo.toml",
+            f'[workspace.package]\nversion = "{version}"\n\n'
+            "[workspace.dependencies]\n"
+            f'azuniverse-http = {{ version = "{pin}" }}\n'
+            f'azuniverse-tls = "{pin}"\n',
+        )
+
+    def test_versions_must_match_manifest(self) -> None:
+        self.write_manifest()
+        self.write(
+            "docs/install.md",
+            "`ghcr.io/monk-eee/azcrate:1.2.3` on `azuniverse-* =0.3.7`\n"
+            "https://github.com/monk-eee/azcrate/releases/tag/v1.2.3\n",
+        )
+        self.write("CHANGELOG.md", "`ghcr.io/monk-eee/azcrate:1.0.0` on `azuniverse-* =0.1.0`\n")
+        self.write("tests/evidence/run.md", "Azuniverse (`=0.2.0`)\n")
+        self.assertEqual(DOCS.audit(self.root), [])
+        self.write(
+            "crates/azcrate/README.md",
+            "`ghcr.io/monk-eee/azcrate:1.2.2`\nAzuniverse (`=0.2.1`)\n"
+            "https://github.com/monk-eee/azcrate/blob/v1.2.2/README.md\n",
+        )
+        errors = DOCS.audit(self.root)
+        self.assertEqual(len(errors), 3, errors)
+        self.assert_error("crates/azcrate/README.md:2: names Azuniverse =0.2.1")
+        self.assert_error("crates/azcrate/README.md:3: names Azcrate 1.2.2")
+
+    def test_inexact_platform_pin_is_rejected(self) -> None:
+        self.write_manifest(pin="0.3.7")
+        result = self.run_script("audit-docs.py")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("exactly", result.stderr)
+
     def test_fenced_and_inline_code_are_not_links(self) -> None:
         self.write(
             "README.md",

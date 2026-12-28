@@ -20,5 +20,6 @@ for Azcrate.
   crates `#![forbid(unsafe_code)]` with `unwrap_used`/`expect_used` denied.
 - Keep `fstop/pack.yaml` declarative and verified offline with
   `fstop pack check fstop --json`.
-- Require `Live OCI, ACR, and ORAS integration (Distribution 3.0.0)` and all
-  3-OS Rust/audit checks on `main`.
+- Require `Live OCI, ACR, and ORAS integration (Distribution 3.0.0)` and the
+  Linux/Windows Rust/audit checks on `main`; macOS checks run nightly, on PRs
+  labelled `mac`, and on tags.
