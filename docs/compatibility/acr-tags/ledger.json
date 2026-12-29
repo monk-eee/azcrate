@@ -1,0 +1,37 @@
+{
+  "service": "containerregistry",
+  "spec": {
+    "source": "Azure/azure-rest-api-specs specification/containerregistry/data-plane/Registry/stable/2021-07-01/containerregistry.json",
+    "revision": "f9a6d8b3ea13a55487777d3651380b49a787f1f6",
+    "api_version": "2021-07-01"
+  },
+  "counts": {
+    "pinned": 2,
+    "implemented": 2,
+    "covered": 2,
+    "uncovered": 0,
+    "unsupported": 0
+  },
+  "operations": [
+    {
+      "id": "ContainerRegistry_GetTagProperties",
+      "method": "GET",
+      "path": "/acr/v1/{name}/_tags/{reference}",
+      "state": "covered",
+      "tests": [
+        "crates/azcrate/tests/acr_lists.rs:499"
+      ]
+    },
+    {
+      "id": "ContainerRegistry_GetTags",
+      "method": "GET",
+      "path": "/acr/v1/{name}/_tags",
+      "state": "covered",
+      "tests": [
+        "crates/azcrate/tests/acr_lists.rs:144",
+        "crates/azcrate/tests/acr_lists.rs:34",
+        "crates/azcrate/tests/acr_lists.rs:498"
+      ]
+    }
+  ]
+}

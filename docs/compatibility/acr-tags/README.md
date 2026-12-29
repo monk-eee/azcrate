@@ -1,7 +1,7 @@
 # ACR tag operation ledger (ADR-0024 pilot)
 
-This folder will hold a generated coverage ledger for two ACR data-plane
-operations:
+This folder holds a generated coverage ledger, [LEDGER.md](LEDGER.md) and
+[ledger.json](ledger.json), for two ACR data-plane operations:
 
 | Operation | Request |
 | --- | --- |
