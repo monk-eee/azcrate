@@ -29,11 +29,12 @@ such a test exists; it doesn't show that Azcrate's reply matches Azure's.
 
 ## Generating it
 
-`LEDGER.md` and `ledger.json` aren't here yet. They come from
-`crates/azcrate/tests/acr_tag_ledger.rs`, which needs the `ledger` module of
-`azuniverse-testkit`. No published Azuniverse release has that module yet, so
-the test builds only with `--cfg azcrate_candidate_ledger` and a test-only
-patch of `azuniverse-testkit` to the Azuniverse commit that adds it. Azcrate's
-published `=0.3.9` pins don't change. Once Azcrate moves to an Azuniverse
-release with the module, the `cfg` and the patch go away and CI checks the
-ledger on every change.
+`LEDGER.md` and `ledger.json` are generated, never edited by hand. The
+generator is the `ledger` module of `azuniverse-testkit`, which no published
+Azuniverse release has yet. Until Azcrate moves to a release that has it,
+the files are generated and checked on a separate verification branch. That
+branch patches only `azuniverse-testkit` to the Azuniverse commit that adds the
+module, `8da128eb06d55d99671703dc64139ec35f57d8e4`. Azcrate's published
+`=0.3.9` pins, its `Cargo.lock` and its normal CI don't change, so nothing
+here checks the files on every change yet. Once Azcrate's pins include the
+module, a test in Azcrate's own CI will check the ledger on every change.
