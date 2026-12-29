@@ -61,6 +61,8 @@ uuid = { version = "1", features = ["v4"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# Set only by the ADR-0024 ledger verification run; see docs/compatibility/acr-tags/README.md.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(azcrate_candidate_ledger)"] }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

@@ -31,6 +31,7 @@ fn len(body: &Value, key: &str) -> usize {
     body[key].as_array().map_or(0, Vec::len)
 }
 
+// covers: containerregistry ContainerRegistry_GetTags
 #[test]
 fn every_upstream_page_is_listed() -> Result<(), AppError> {
     block_on_with(&BootOptions::new("acr-lists-complete"), |_| async {
@@ -140,6 +141,7 @@ fn a_client_reads_a_large_catalogue_about_once() -> Result<(), AppError> {
 
 /// Every way real registries order and continue lists, with names whose order differs by
 /// rule, and with the name at the page boundary deleted before the next page.
+// covers: containerregistry ContainerRegistry_GetTags
 #[test]
 fn every_name_is_listed_once_whatever_the_registry_does() -> Result<(), AppError> {
     let repositories = [
@@ -493,6 +495,8 @@ fn live_registries_list_every_name_once() -> Result<(), AppError> {
     })?
 }
 
+// covers: containerregistry ContainerRegistry_GetTags
+// covers: containerregistry ContainerRegistry_GetTagProperties
 #[test]
 fn an_incomplete_list_is_an_error() -> Result<(), AppError> {
     block_on_with(&BootOptions::new("acr-lists-incomplete"), |_| async {

@@ -45,6 +45,31 @@ pub enum AcrRoute {
     },
 }
 
+/// Service name in ACR operation coverage ledgers (ADR-0024).
+pub const ACR_SERVICE: &str = "containerregistry";
+/// REST `operationId` of `GET /acr/v1/{name}/_tags` in the ACR data-plane specification.
+pub const GET_TAGS: &str = "ContainerRegistry_GetTags";
+/// REST `operationId` of `GET /acr/v1/{name}/_tags/{reference}`.
+pub const GET_TAG_PROPERTIES: &str = "ContainerRegistry_GetTagProperties";
+/// Every operation ID that [`AcrRoute::operation_id`] returns.
+pub const NAMED_OPERATIONS: [&str; 2] = [GET_TAGS, GET_TAG_PROPERTIES];
+
+impl AcrRoute {
+    /// The REST `operationId` a `GET` or `HEAD` on this route serves, for routes
+    /// that are named so far. Other methods never reach a route handler.
+    #[must_use]
+    pub const fn operation_id(&self) -> Option<&'static str> {
+        match self {
+            Self::TagsList { .. } => Some(GET_TAGS),
+            Self::TagProperties { .. } => Some(GET_TAG_PROPERTIES),
+            Self::Catalog
+            | Self::ManifestsList { .. }
+            | Self::ManifestProperties { .. }
+            | Self::Unsupported { .. } => None,
+        }
+    }
+}
+
 /// Parses an `/acr/v1/...` path into a typed [`AcrRoute`].
 ///
 /// The Azure Container Registry SDKs (e.g. `Azure.Containers.ContainerRegistry`)
@@ -322,6 +347,45 @@ mod tests {
             parse_acr_route("/acr/v1/demo/tools/bundle/_unknown"),
             Some(AcrRoute::Unsupported { .. })
         ));
+    }
+
+    #[test]
+    fn tag_routes_name_their_rest_operations() {
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let cases = [
+            ("/acr/v1/demo/_tags".to_owned(), Some(GET_TAGS)),
+            ("/acr/v1/demo%2Ftool/_tags".to_owned(), Some(GET_TAGS)),
+            (
+                "/acr/v1/demo/tools/_tags/1.0.0".to_owned(),
+                Some(GET_TAG_PROPERTIES),
+            ),
+            (
+                "/acr/v1/demo%2Ftool/_tags/1.0.0".to_owned(),
+                Some(GET_TAG_PROPERTIES),
+            ),
+            ("/acr/v1/_catalog".to_owned(), None),
+            ("/acr/v1/demo/_manifests".to_owned(), None),
+            (format!("/acr/v1/demo/_manifests/{digest}"), None),
+            ("/acr/v1/demo/_tags/bad tag".to_owned(), None),
+            ("/acr/v1/demo/_unknown".to_owned(), None),
+        ];
+        let mut returned = Vec::new();
+        for (path, expected) in cases {
+            let id = parse_acr_route(&path).and_then(|route| route.operation_id());
+            assert_eq!(id, expected, "{path}");
+            returned.extend(id);
+        }
+        returned.sort_unstable();
+        returned.dedup();
+        let mut named = NAMED_OPERATIONS.to_vec();
+        named.sort_unstable();
+        named.dedup();
+        assert_eq!(
+            named.len(),
+            NAMED_OPERATIONS.len(),
+            "duplicate operation ID"
+        );
+        assert_eq!(returned, named, "NAMED_OPERATIONS must match operation_id");
     }
 
     #[test]

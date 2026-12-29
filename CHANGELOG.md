@@ -4,6 +4,10 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **`azcrate-oci` names the REST operations of the ACR tag routes.** `AcrRoute::operation_id` returns `ContainerRegistry_GetTags` for `GET /acr/v1/{name}/_tags` and `ContainerRegistry_GetTagProperties` for `GET /acr/v1/{name}/_tags/{reference}`, the IDs in the ACR data-plane REST specification. Other routes return `None` for now. This prepares a generated coverage ledger for these two operations; see [docs/compatibility/acr-tags](docs/compatibility/acr-tags/README.md).
+
 ## [0.1.6] - 2026-12-24
 
 Upgrade if other people have an account on the same Windows computer, or if you use `--test-clock`. You don't have to change any settings.
