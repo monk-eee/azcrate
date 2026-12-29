@@ -16,7 +16,7 @@ Azcrate provides local **Azure Container Registry (ACR)** and **OCI Distribution
 | CNCF Distribution `3.0.0` | Upload sessions, content-addressed blobs, manifests, tags, storage persistence, GC | No ACR data APIs, no deterministic faults, no Azguard RBAC |
 | Azcrate (`serve`) | Streaming OCI facade, ACR `/acr/v1/...` translation, deterministic faults, opt-in local identity, bounded seeding, admin health/metrics | No duplicate blob store, no engine socket access, no arbitrary per-request upstream selection |
 | Azcrate (`up` / `down`) | Optional local convenience launcher probing Podman then Docker, labeled owned container & volume lifecycle | No global prune, no engine switching after creation, never owns external backends |
-| Azuniverse (`=0.2.1`) | `arty` runtime, `clock`, `faults`, `identity`, `seed`, `tls`, `trace`, `testkit` | No registry or ACR semantics in shared crates |
+| Azuniverse (exact `azuniverse-*` pins in [`Cargo.toml`](../../Cargo.toml)) | `arty` runtime, `clock`, `faults`, `identity`, `seed`, `tls`, `trace`, `testkit` | No registry or ACR semantics in shared crates |
 | FSTOP & Smokey | Declarative pack (`fstop/pack.yaml`), pinned artifact lock staging, network isolation, quick probes | No nested container orchestration inside Azcrate |
 
 ## 3. Port registry allocation

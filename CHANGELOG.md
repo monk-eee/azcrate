@@ -36,7 +36,7 @@ Upgrade if you use `--log-file`. If Azcrate then stops with an error, it couldn'
 
 - Updated to Azuniverse `0.3.7`.
 
-## [0.1.4] - 2026-12-24
+## [0.1.4] - 2026-12-23
 
 Upgrade if you use Azcrate with large images, many images or many requests at once, or start it from a script. You don't have to change any settings.
 

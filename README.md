@@ -113,7 +113,7 @@ Azcrate does not limit how many requests run at once, but the operating system l
 
 ## Interoperability with Azuniverse
 
-Azcrate is part of the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (`azuniverse-* =0.3.9`) and composes with the rest of the family over standard Azure/OCI protocols:
+Azcrate is part of the **[Azuniverse](https://github.com/monk-eee/azuniverse)** `az*` family (exact `azuniverse-*` pins in [`Cargo.toml`](Cargo.toml)) and composes with the rest of the family over standard Azure/OCI protocols:
 
 - **Entra ID RS256 OAuth + reader/writer RBAC with [Azguard](https://github.com/monk-eee/azguard):** Point Azcrate at Azguard's live JWKS URL so OCI/ACR clients authenticate with RS256 tokens and auto-refresh across key rotations without restarts:
 
@@ -131,14 +131,14 @@ azcrate serve \
 - **Workbench UI Registry Explorer with [Azuniverse](https://github.com/monk-eee/azuniverse):** Export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010` before `azcrate serve` to auto-register into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) (`http://127.0.0.1:10010/ui`) — browse repositories, tags, manifests, and layers, inject deterministic faults (`429 Retry-After`, `503`, interrupted streams), and advance `TestClock` in lockstep with Azguard token expiry.
 - **One-command multi-service stack:** Pass `--with-azcrate` to the [Azuniverse local stack launcher](https://github.com/monk-eee/azuniverse/blob/main/docs/local-stack.md) (`python3 examples/local-stack/up.py --mode azguard --with-ui --with-azcrate`).
 
-| Product | Azure service | Default ports | Latest |
+| Product | Azure service | Default ports | Releases |
 | --- | --- | --- | --- |
-| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | `v0.3.9` |
-| **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | `v0.6.1` |
-| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | `v0.2.5` |
-| **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | `v0.2.0` |
-| **[Azguard](https://github.com/monk-eee/azguard)** | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | `v0.3.1` |
-| **Azcrate** *(this repo)* | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | `v0.1.6` |
+| **[Azuniverse](https://github.com/monk-eee/azuniverse)** | Optional shared host, local CA, `TestClock` fan-out & Workbench `/ui` | `10010` admin/UI, `10011` identity | [latest](https://github.com/monk-eee/azuniverse/releases/latest) |
+| **[Azuifer](https://github.com/monk-eee/azuifer)** | Azure Storage (Blob, Queue, Table, DFS, Files) | `10000`–`10004` data, `10005` admin | [latest](https://github.com/monk-eee/azuifer/releases/latest) |
+| **[Azcipher](https://github.com/monk-eee/azcipher)** | Azure Key Vault (Secrets, Keys, Certificates) | `10020` HTTPS, `10021` admin | [latest](https://github.com/monk-eee/azcipher/releases/latest) |
+| **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | [latest](https://github.com/monk-eee/azbus/releases/latest) |
+| **[Azguard](https://github.com/monk-eee/azguard)** | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | [latest](https://github.com/monk-eee/azguard/releases/latest) |
+| **Azcrate** *(this repo)* | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | [latest](https://github.com/monk-eee/azcrate/releases/latest) |
 
 ## Use in CI (GitHub Actions & Azure DevOps)
 
@@ -217,7 +217,7 @@ Every port can be overridden via CLI flags (`--port`, `--admin-port`). Tests alw
 | Crate | Responsibility |
 | --- | --- |
 | [`azcrate-oci`](crates/azcrate-oci/README.md) | Transport-independent (`axum`/`tokio`-free), zero-`unsafe` OCI/ACR protocol contracts, URL rewriting, seed schema, access classification, and container ownership validation |
-| [`azcrate`](crates/azcrate/README.md) | Streaming OCI/ACR facade binary and library on `azuniverse-* =0.3.9` (`arty`, ring-only TLS, faults, identity, bounded seeding, and optional `up`/`down` launcher) |
+| [`azcrate`](crates/azcrate/README.md) | Streaming OCI/ACR facade binary and library on the pinned `azuniverse-*` crates (`arty`, ring-only TLS, faults, identity, bounded seeding, and optional `up`/`down` launcher) |
 
 ## Run checks locally
 

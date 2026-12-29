@@ -12,7 +12,7 @@ A live backend-only control experiment ([control experiment report](../control-e
 ## Decision
 
 1. **Delegate OCI storage to pinned CNCF Distribution `3.0.0`**: Azcrate never implements a custom blob/manifest store or inspects Docker/Podman engine internals.
-2. **Two-crate Rust workspace on `azuniverse-* =0.2.1` and `arty`**:
+2. **Two-crate Rust workspace on exact published `azuniverse-*` pins (0.2.1 when decided; the current pin lives in `Cargo.toml`) and `arty`**:
    - `azcrate-oci`: transport-independent (`tokio`/`axum`-free), zero-`unsafe` protocol contracts, `map_location`/`map_link`, hop-by-hop filtering, ACR models/pagination, seed schema, RBAC classification, and container ownership validation.
    - `azcrate`: `arty`-powered streaming Hyper/Axum reverse proxy (zero full-layer buffering), ACR `/acr/v1/...` handlers, `azuniverse-tls` trusted HTTPS default, `azuniverse-faults`, `azuniverse-identity` + `TestClock`, `azuniverse-seed` artifact runner, and optional shell-free `up`/`down` launcher.
 3. **Separate data and admin bindings on the `10060` port block**: `10060` for OCI/ACR data traffic (HTTPS by default) and `10061` for loopback admin (`/healthz` process liveness vs. `/readyz` upstream + seed readiness, `/status`, `/metrics`, `/requests`, opt-in `/faults` and `/clock`).

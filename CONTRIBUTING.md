@@ -57,7 +57,9 @@ pull request.
 
 ## Releasing
 
-1. Set the version and write its section in `CHANGELOG.md`.
+1. Set the version and write its section in `CHANGELOG.md`. `uv run scripts/audit-docs.py`
+   then lists every page whose image tag, release link or `azuniverse-*` pin no longer
+   matches `Cargo.toml`.
 2. Run the **Release** workflow by hand on the commit you will tag. This preview
    runs all checks, builds and tests the six archives and the container image, and
    publishes nothing. If a job fails, choose **Re-run failed jobs**. After

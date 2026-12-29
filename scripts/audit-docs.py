@@ -1,8 +1,8 @@
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Audit local Markdown links, anchors and architecture decision records.
+"""Audit local Markdown links, anchors, versions and architecture decision records.
 
 Adapted from Azuifer's scripts/audit-docs.py at revision 1cfb1c0.
 Copyright (c) 2026 Azuifer contributors and Azuniverse contributors.
@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tomllib
 from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +36,15 @@ ADR_STATUS_VALUE_RE = re.compile(
     r"^(?:Proposed|Accepted|Rejected|Deprecated|Superseded by ADR-\d{4})$"
 )
 ADR_SUPERSEDED_RE = re.compile(r"^Superseded by ADR-(?P<number>\d{4})$")
+VERSION = r"(\d+\.\d+\.\d+)"
+PRODUCT_VERSION_RES = (
+    re.compile(r"ghcr\.io/monk-eee/azcrate:" + VERSION),
+    re.compile(r"monk-eee/azcrate/(?:releases/tag|releases/download|blob|tree)/v" + VERSION),
+)
+PLATFORM_PIN_RE = re.compile(r"(?i)azuniverse[\w*-]*`?\s*\(?`?\s*=" + VERSION)
+# Pages that record past releases on purpose.
+VERSION_HISTORY_FILES = {"CHANGELOG.md"}
+VERSION_HISTORY_PARTS = {"evidence"}
 
 
 def read_text(path: Path) -> str:
@@ -43,9 +53,56 @@ def read_text(path: Path) -> str:
 
 def markdown_files(root: Path) -> list[Path]:
     files = set(root.glob("*.md"))
-    for folder in ("docs", ".github"):
+    for folder in ("docs", ".github", "crates", "tests"):
         files.update((root / folder).glob("**/*.md"))
     return sorted(files)
+
+
+def workspace_versions(root: Path) -> tuple[str, str] | None:
+    """Return the product version and the exact Azuniverse pin from Cargo.toml."""
+    manifest = root / "Cargo.toml"
+    if not manifest.is_file():
+        return None
+    workspace = tomllib.loads(read_text(manifest)).get("workspace", {})
+    version = workspace.get("package", {}).get("version")
+    pins = {
+        spec.get("version") if isinstance(spec, dict) else spec
+        for name, spec in workspace.get("dependencies", {}).items()
+        if name.startswith("azuniverse-")
+    }
+    if not isinstance(version, str) or len(pins) != 1:
+        raise ValueError("Cargo.toml needs a workspace version and one azuniverse-* pin")
+    pin = pins.pop()
+    if not isinstance(pin, str) or not pin.startswith("="):
+        raise ValueError("Cargo.toml must pin azuniverse-* crates exactly with '='")
+    return version, pin[1:]
+
+
+def check_versions(root: Path) -> list[str]:
+    """Fail when a page names a product release or platform pin Cargo.toml doesn't."""
+    versions = workspace_versions(root)
+    if versions is None:
+        return []
+    version, pin = versions
+    errors: list[str] = []
+    for source in markdown_files(root):
+        relative = source.relative_to(root)
+        label = relative.as_posix()
+        if label in VERSION_HISTORY_FILES or VERSION_HISTORY_PARTS.intersection(relative.parts):
+            continue
+        for number, line in enumerate(read_text(source).splitlines(), start=1):
+            for pattern in PRODUCT_VERSION_RES:
+                for found in pattern.findall(line):
+                    if found != version:
+                        errors.append(
+                            f"{label}:{number}: names Azcrate {found}; Cargo.toml has {version}"
+                        )
+            for found in PLATFORM_PIN_RE.findall(line):
+                if found != pin:
+                    errors.append(
+                        f"{label}:{number}: names Azuniverse ={found}; Cargo.toml pins ={pin}"
+                    )
+    return errors
 
 
 def prose_lines(text: str) -> list[tuple[int, str]]:
@@ -182,7 +239,7 @@ def check_adrs(root: Path) -> list[str]:
 
 def audit(root: Path) -> list[str]:
     root = root.resolve()
-    return check_links(root) + check_adrs(root)
+    return check_links(root) + check_adrs(root) + check_versions(root)
 
 
 def main() -> int:
@@ -197,7 +254,7 @@ def main() -> int:
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
-    print("docs ok: local links, anchors and ADR index/status")
+    print("docs ok: local links, anchors, versions and ADR index/status")
     return 0
 
 
