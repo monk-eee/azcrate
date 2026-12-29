@@ -61,6 +61,8 @@ uuid = { version = "1", features = ["v4"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# Test-only overlay on verify/acr-tag-ledger; never part of the product change.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(azcrate_candidate_ledger)"] }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

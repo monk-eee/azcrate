@@ -1,0 +1,146 @@
+name: Verify ACR tag ledger (test-only overlay)
+
+# Test-only. Runs only when the short-lived verify/acr-tag-ledger branch is pushed.
+# It publishes nothing, uses no secrets, and patches only azuniverse-testkit to an
+# immutable Azuniverse commit inside the runner. The patched Cargo.lock is scratch.
+on:
+  push:
+    branches: [verify/acr-tag-ledger]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-acr-tag-ledger
+  cancel-in-progress: false
+
+jobs:
+  ledger:
+    name: ACR tag ledger (Check, Update, Check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AZUNIVERSE_REV: 8da128eb06d55d99671703dc64139ec35f57d8e4
+      RUSTFLAGS: -D warnings --cfg azcrate_candidate_ledger
+      LEDGER_DIR: docs/compatibility/acr-tags
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - run: rustup show
+
+      - name: Fetch the immutable Azuniverse candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/azuniverse"
+          git init -q "$dir"
+          git -C "$dir" fetch -q --depth 1 https://github.com/monk-eee/azuniverse "$AZUNIVERSE_REV"
+          git -C "$dir" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$dir" rev-parse HEAD)" = "$AZUNIVERSE_REV"
+          echo "PATCH=patch.crates-io.azuniverse-testkit.path='$dir/crates/azuniverse-testkit'" >> "$GITHUB_ENV"
+
+      - name: Build the ledger test and confirm only azuniverse-testkit is patched
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p azcrate --all-features --test acr_tag_ledger --config "$PATCH" --no-run
+          cargo metadata --format-version 1 --config "$PATCH" \
+            | jq -r '.packages[] | select(.name | startswith("azuniverse-")) | "\(.name) \(.version) \(.source // "path")"' \
+            | sort | tee "$RUNNER_TEMP/azuniverse-sources.txt"
+          grep -qx 'azuniverse-testkit 0.3.9 path' "$RUNNER_TEMP/azuniverse-sources.txt"
+          test "$(grep -c ' path$' "$RUNNER_TEMP/azuniverse-sources.txt")" = 1
+          if grep -v '^azuniverse-testkit ' "$RUNNER_TEMP/azuniverse-sources.txt" \
+            | grep -v ' 0\.3\.9 registry+https://github.com/rust-lang/crates.io-index$'; then
+            echo "::error::an Azuniverse crate other than azuniverse-testkit is not the published 0.3.9"; exit 1
+          fi
+          git diff --stat -- Cargo.lock
+          if git diff --name-only | grep -vx 'Cargo.lock'; then
+            echo "::error::the build changed tracked files other than Cargo.lock"; exit 1
+          fi
+
+      - name: Check, Update, Check
+        shell: bash
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/ledger-logs"; mkdir -p "$logs"
+          ledger() { # mode, log name; returns the test's exit code
+            set +e
+            AZCRATE_LEDGER_MODE="$1" cargo test -q -p azcrate --all-features --test acr_tag_ledger \
+              --config "$PATCH" -- --nocapture >"$logs/$2.log" 2>&1
+            local code=$?
+            set -e
+            cat "$logs/$2.log"
+            return $code
+          }
+          snapshot() { # every file in the ledger folder with its hash, plus Git's view of it
+            (cd "$LEDGER_DIR" && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+            git status --porcelain --untracked-files=all -- "$LEDGER_DIR"
+          }
+          expect_check_failure() { # log name, files the failure must name, files it must not name
+            local name=$1 must=$2 mustnot=${3:-}
+            local before; before=$(snapshot)
+            if ledger check "$name"; then echo "::error::Check passed but $name must fail"; exit 1; fi
+            grep -F 'stale ledger files (Check mode, nothing rewritten)' "$logs/$name.log"
+            for f in $must; do grep -F "$f" "$logs/$name.log" >/dev/null || { echo "::error::$name failure doesn't name $f"; exit 1; }; done
+            for f in $mustnot; do ! grep -F "$f\"" "$logs/$name.log" || { echo "::error::$name failure names $f"; exit 1; }; done
+            test "$before" = "$(snapshot)" || { echo "::error::Check mode changed files in $name"; exit 1; }
+            echo "$name: failed as expected and changed no file"
+          }
+
+          committed=no
+          if git ls-files --error-unmatch "$LEDGER_DIR/LEDGER.md" "$LEDGER_DIR/ledger.json" >/dev/null 2>&1; then
+            committed=yes
+            echo "== 0. Committed ledger files: Check must pass"
+            ledger check committed-check
+            mkdir -p "$RUNNER_TEMP/committed"; cp "$LEDGER_DIR/LEDGER.md" "$LEDGER_DIR/ledger.json" "$RUNNER_TEMP/committed/"
+          fi
+
+          echo "== 1. Missing files: Check must fail, name both and create neither"
+          rm -f "$LEDGER_DIR/LEDGER.md" "$LEDGER_DIR/ledger.json"
+          expect_check_failure missing-check "LEDGER.md ledger.json"
+          test ! -e "$LEDGER_DIR/LEDGER.md" && test ! -e "$LEDGER_DIR/ledger.json"
+
+          echo "== 2. Update must write both files"
+          ledger update update
+          grep -F 'ledger update rewrote' "$logs/update.log"
+          test -s "$LEDGER_DIR/LEDGER.md" && test -s "$LEDGER_DIR/ledger.json"
+          if [ "$committed" = yes ]; then
+            cmp "$RUNNER_TEMP/committed/LEDGER.md" "$LEDGER_DIR/LEDGER.md"
+            cmp "$RUNNER_TEMP/committed/ledger.json" "$LEDGER_DIR/ledger.json"
+            echo "regenerated files are byte-identical to the committed ones"
+          fi
+
+          echo "== 3. Clean Check must pass and change nothing"
+          before=$(snapshot); ledger check clean-check; test "$before" = "$(snapshot)"
+
+          echo "== 4. Stale Markdown: Check must fail, name only LEDGER.md and keep the stale bytes"
+          cp "$LEDGER_DIR/LEDGER.md" "$RUNNER_TEMP/LEDGER.md.good"
+          printf '\nhand-edited line\n' >> "$LEDGER_DIR/LEDGER.md"
+          expect_check_failure stale-check "LEDGER.md" "ledger.json"
+          grep -qx 'hand-edited line' "$LEDGER_DIR/LEDGER.md"
+          cp "$RUNNER_TEMP/LEDGER.md.good" "$LEDGER_DIR/LEDGER.md"
+
+          echo "== 5. Restored: Check must pass again"
+          ledger check final-check
+          (cd "$LEDGER_DIR" && sha256sum LEDGER.md ledger.json) | tee "$logs/ledger.sha256"
+
+      - name: Audit the docs with the generated ledger present
+        run: python scripts/audit-docs.py
+
+      - name: Upload the generated ledger and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: acr-tag-ledger
+          path: |
+            docs/compatibility/acr-tags/LEDGER.md
+            docs/compatibility/acr-tags/ledger.json
+            ${{ runner.temp }}/ledger-logs/
+            ${{ runner.temp }}/azuniverse-sources.txt
+          if-no-files-found: warn
+          retention-days: 14
