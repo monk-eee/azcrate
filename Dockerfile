@@ -18,7 +18,7 @@ USER 65532:65532
 EXPOSE 10060 10061
 HEALTHCHECK --interval=2s --timeout=2s --retries=20 CMD ["/usr/local/bin/azcrate", "status", "--ready"]
 ENTRYPOINT ["/usr/local/bin/azcrate"]
-CMD ["serve", "--registry", "http://distribution:5000", "--bind", "0.0.0.0", "--port", "10060", "--admin-port", "10061", "--location", "/data"]
+CMD ["serve", "--registry", "http://distribution:5000", "--bind", "0.0.0.0", "--admin-bind", "same", "--port", "10060", "--admin-port", "10061", "--location", "/data"]
 
 FROM runtime AS prebuilt
 ARG TARGETARCH

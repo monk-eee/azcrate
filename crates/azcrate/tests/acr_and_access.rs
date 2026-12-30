@@ -10,10 +10,10 @@ mod common;
 
 use azcrate::access::{AccessPolicy, BasicCredential, BearerValidator};
 use azcrate::oci_client::OciClient;
-use azcrate::upstream::{DEFAULT_HEADER_TIMEOUT, UpstreamClient};
+use azcrate::upstream::DEFAULT_HEADER_TIMEOUT;
 use azcrate::{ServerOptions, start_server};
 use azcrate_oci::access::RegistryRole;
-use azcrate_oci::oci::{Origin, sha256_digest};
+use azcrate_oci::oci::sha256_digest;
 use azcrate_oci::seed::{EMPTY_CONFIG_BYTES, build_oci_artifact_manifest};
 use azuniverse_clock::TestClock;
 use azuniverse_faults::{Faults, RuleSpec};
@@ -21,8 +21,8 @@ use azuniverse_identity::{
     ClientPolicy, IssuerConfig, JwksCache, LocalIssuer, MintRequest, RemoteJwksOptions,
     RemoteJwksValidator, SigningKey, ValidationMode, Validator, ValidatorConfig,
 };
-use azuniverse_runtime::Shutdown;
 use azuniverse_runtime::boot::{BootOptions, block_on_with};
+use azuniverse_runtime::{AdminToken, Shutdown};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
@@ -415,13 +415,9 @@ fn opt_in_local_identity_enforces_reader_writer_rbac_and_clock_expiry_without_lo
         assert_eq!(reader_client.check_v2().await?, StatusCode::UNAUTHORIZED);
 
         // Verify admin /requests log contains ZERO credentials or secret passwords.
-        let admin_origin = Origin::parse(&format!("http://{}", server.admin_addr))?;
-        let admin_client = UpstreamClient::new(admin_origin, &[], DEFAULT_HEADER_TIMEOUT)?;
-        let (st, _, body) = admin_client
-            .get_bounded(Method::GET, "/requests", None)
-            .await?;
-        assert_eq!(st, StatusCode::OK);
-        let text = String::from_utf8_lossy(&body);
+        let requests = common::admin_get(&server, "/requests").await?;
+        assert_eq!(requests.status, 200);
+        let text = requests.body;
         assert!(!text.contains(&reader_token.access_token));
         assert!(!text.contains(&writer_token.access_token));
         assert!(!text.contains("secret-reader-pw"));
@@ -575,7 +571,7 @@ fn jwks_url_auto_refreshes_across_key_rotation_without_restart() -> Result<(), A
 
 #[test]
 fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), AppError> {
-    type RecordedEvent = (String, String, Option<String>, String);
+    type RecordedEvent = (String, String, Option<String>, String, Option<String>);
     let boot = BootOptions::new("host-discovery");
     block_on_with(&boot, |_| async {
         let backend = common::MockOciBackend::start().await?;
@@ -597,6 +593,10 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
                                 .get("x-azuniverse-ui")
                                 .and_then(|v| v.to_str().ok())
                                 .map(str::to_owned);
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_owned);
                             events
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -605,6 +605,7 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
                                     "/discovery/register".to_owned(),
                                     hdr,
                                     body,
+                                    auth,
                                 ));
                             axum::http::StatusCode::NO_CONTENT
                         }
@@ -623,6 +624,10 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
                                 .get("x-azuniverse-ui")
                                 .and_then(|v| v.to_str().ok())
                                 .map(str::to_owned);
+                            let auth = headers
+                                .get("authorization")
+                                .and_then(|v| v.to_str().ok())
+                                .map(str::to_owned);
                             events
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -631,6 +636,7 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
                                     format!("/discovery/register/{name}"),
                                     hdr,
                                     String::new(),
+                                    auth,
                                 ));
                             axum::http::StatusCode::NO_CONTENT
                         }
@@ -645,6 +651,8 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
 
         let mut opts = ServerOptions::ephemeral_http(backend.origin.clone());
         opts.host_admin_url = Some(format!("http://{host_addr}"));
+        let host_token = AdminToken::parse(&"h".repeat(40))?;
+        opts.host_admin_token = Some(host_token.clone());
         let server = start_server(opts, Shutdown::new()).await?;
 
         {
@@ -655,8 +663,14 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
             assert_eq!(recorded[0].0, "POST");
             assert_eq!(recorded[0].1, "/discovery/register");
             assert_eq!(recorded[0].2.as_deref(), Some("1"));
+            assert_eq!(recorded[0].4, Some(host_token.bearer()));
             let payload: serde_json::Value = serde_json::from_str(&recorded[0].3)?;
             assert_eq!(payload["name"], "azcrate");
+            assert_eq!(
+                payload["admin_url"],
+                format!("http://{}", server.admin_addr)
+            );
+            assert_eq!(payload["admin_token"], server.admin_token().expose());
             assert_eq!(payload["endpoints"][0]["name"], "registry");
             assert_eq!(payload["endpoints"][0]["port"], server.data_addr.port());
         }
@@ -671,6 +685,7 @@ fn host_discovery_registers_on_startup_and_deregisters_on_stop() -> Result<(), A
             assert_eq!(recorded[1].0, "DELETE");
             assert_eq!(recorded[1].1, "/discovery/register/azcrate");
             assert_eq!(recorded[1].2.as_deref(), Some("1"));
+            assert_eq!(recorded[1].4, Some(host_token.bearer()));
         }
 
         host_shutdown.trigger();

@@ -92,14 +92,27 @@ A web page needs more than `--allow-origin` to read replies. On `/v2/`, Azcrate 
 
 ### What other machines can reach
 
-By default nothing: both listeners are on `127.0.0.1`. `--bind 0.0.0.0` opens **both** the registry and the admin listener to every machine that can reach yours. The checks above keep websites out, but they are not a login. Those machines can then:
+By default nothing: both listeners are on `127.0.0.1`. `--bind 0.0.0.0` opens the registry to every machine that can reach yours. The checks above keep websites out, but they are not a login. Those machines can then list, pull and push images, unless you turn on `--auth`, and delete them if you set `--allow-upstream-deletes`.
 
-- list, pull and push images, unless you turn on `--auth`, and delete them if you set `--allow-upstream-deletes`
-- read `/status`, `/metrics` and the recent requests in `/requests` on the admin listener, which has no login
+With `--bind 0.0.0.0`, the admin listener stays on `127.0.0.1` and the log says so. Add `--admin-bind same` (or `AZCRATE_ADMIN_BIND=same`) to open it on the `--bind` address too. Other machines then still need the admin token, except for `/healthz` and `/readyz`.
 
 `--fault-injection` and `--test-clock` do not start with `--bind 0.0.0.0`, so other machines cannot change faults or the clock.
 
-A container needs `--bind 0.0.0.0`. Publish its ports on loopback, as in the example above: `-p 127.0.0.1:10060:10060 -p 127.0.0.1:10061:10061`. If only the registry is needed, leave out the second one. Other containers on the same network can still reach both.
+A container needs `--bind 0.0.0.0`, and `--admin-bind same` to reach `10061` from outside it; the image's default command sets both. Publish its ports on loopback, as in the example above: `-p 127.0.0.1:10060:10060 -p 127.0.0.1:10061:10061`. If only the registry is needed, leave out the second one. Other containers on the same network can still reach both.
+
+### Admin API token
+
+Every admin route except `/healthz` and `/readyz` needs `Authorization: Bearer <token>`. That includes `/status`, `/metrics`, `/requests`, `/faults` and `/clock`. Without the token, Azcrate answers `401`; a page from another website still gets `403` first.
+
+- **Default:** Azcrate creates a random token in `admin-token` in the `--location` folder on the first start and reuses it. With `--in-memory`, the token goes into a temporary file that is removed on exit. The log names the file, never the token.
+- **Your own token:** set `AZCRATE_ADMIN_TOKEN` (32 to 512 visible characters) or `AZCRATE_ADMIN_TOKEN_FILE`, or pass `--admin-token-file`. Set only one variable. For a container, mount a secret file and set `AZCRATE_ADMIN_TOKEN_FILE`; don't bake a token into an image.
+- **`azcrate status`** finds the token the same way: pass the same `--location`, or set the same variable. `azcrate status --ready` needs none.
+
+```sh
+curl --noproxy 127.0.0.1 --fail -H "Authorization: Bearer $(cat ./data/admin-token)" http://127.0.0.1:10061/status
+```
+
+To rotate the token, stop Azcrate, delete `admin-token` and start it again.
 
 ### Deletes
 
@@ -128,7 +141,7 @@ azcrate serve \
   --audience <registry-audience>
 ```
 
-- **Workbench UI Registry Explorer with [Azuniverse](https://github.com/monk-eee/azuniverse):** Export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010` before `azcrate serve` to auto-register into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) (`http://127.0.0.1:10010/ui`) — browse repositories, tags, manifests, and layers, inject deterministic faults (`429 Retry-After`, `503`, interrupted streams), and advance `TestClock` in lockstep with Azguard token expiry.
+- **Workbench UI Registry Explorer with [Azuniverse](https://github.com/monk-eee/azuniverse):** Export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010` and the host's admin token (`AZUNIVERSE_ADMIN_TOKEN` or `AZUNIVERSE_ADMIN_TOKEN_FILE`; `azuniverse up` sets them) before `azcrate serve` to auto-register into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) (`http://127.0.0.1:10010/ui`) — browse repositories, tags, manifests, and layers, inject deterministic faults (`429 Retry-After`, `503`, interrupted streams), and advance `TestClock` in lockstep with Azguard token expiry. Registration needs an Azuniverse `0.4.0` or later host.
 - **One-command multi-service stack:** Pass `--with-azcrate` to the [Azuniverse local stack launcher](https://github.com/monk-eee/azuniverse/blob/main/docs/local-stack.md) (`python3 examples/local-stack/up.py --mode azguard --with-ui --with-azcrate`).
 
 | Product | Azure service | Default ports | Releases |
@@ -210,7 +223,7 @@ Every port can be overridden via CLI flags (`--port`, `--admin-port`). Tests alw
 | Port | Role |
 | --- | --- |
 | `10060` | Azcrate OCI Distribution v2 & ACR data-plane listener (HTTPS by default) |
-| `10061` | Azuniverse loopback admin server (`/healthz`, `/readyz`, `/status`, `/metrics`, `/requests`, opt-in `/faults`, `/clock`) |
+| `10061` | Azuniverse admin server, loopback by default (open `/healthz` and `/readyz`; `/status`, `/metrics`, `/requests`, opt-in `/faults`, `/clock` need the [admin token](#admin-api-token)) |
 
 ## Workspace crates
 

@@ -33,8 +33,8 @@ use azuniverse_clock::{Clock, SystemClock, TestClock};
 use azuniverse_faults::Faults;
 use azuniverse_runtime::exec::{spawn, spawn_blocking};
 use azuniverse_runtime::{
-    Admin, AdminAccess, AllowedHost, HealthRegistry, HealthStatus, Readiness, Shutdown,
-    TlsListener, WebOrigin, bind_admin, serve_admin, serve_arty,
+    Admin, AdminAccess, AdminAuth, AdminToken, AllowedHost, HealthRegistry, HealthStatus,
+    Readiness, Shutdown, TlsListener, WebOrigin, bind_admin, serve_admin, serve_arty,
 };
 use azuniverse_tls::Settings as TlsSettings;
 use ohno::{AppError, IntoAppError as _};
@@ -80,6 +80,10 @@ pub struct ServerOptions {
     pub allow_origins: Vec<WebOrigin>,
     /// Who may call the admin listener.
     pub admin_access: AdminAccess,
+    /// The bearer token every admin route except `/healthz` and `/readyz` needs. `serve`
+    /// passes the one from `RuntimeConfig::load_admin_token`; `None` generates a fresh
+    /// token for this server, which [`RunningServer::admin_token`] returns.
+    pub admin_auth: Option<AdminAuth>,
     /// Pass requests that remove stored content on to `registry_origin` (off by default).
     pub allow_upstream_deletes: bool,
     /// Optional TOML seed file applied before marking `/readyz` ready.
@@ -98,6 +102,9 @@ pub struct ServerOptions {
     pub header_timeout: Duration,
     /// Optional loopback `azuniverse` host admin URL (`AZUNIVERSE_ADMIN_URL`) for opt-in discovery registration.
     pub host_admin_url: Option<String>,
+    /// The host's admin token (`AZUNIVERSE_ADMIN_TOKEN` or `AZUNIVERSE_ADMIN_TOKEN_FILE`),
+    /// sent when registering with `host_admin_url`.
+    pub host_admin_token: Option<AdminToken>,
 }
 
 impl ServerOptions {
@@ -117,6 +124,7 @@ impl ServerOptions {
             allow_hosts: Vec::new(),
             allow_origins: Vec::new(),
             admin_access: AdminAccess::new(),
+            admin_auth: None,
             allow_upstream_deletes: false,
             seed_file: None,
             access: AccessPolicy::Anonymous,
@@ -126,6 +134,7 @@ impl ServerOptions {
             max_concurrent_requests: DEFAULT_MAX_CONCURRENT_REQUESTS,
             header_timeout: DEFAULT_HEADER_TIMEOUT,
             host_admin_url: None,
+            host_admin_token: None,
         }
     }
 }
@@ -141,6 +150,8 @@ pub struct RunningServer {
     pub metrics: Arc<RegistryMetrics>,
     pub readiness: Readiness,
     pub shutdown: Shutdown,
+    // Kept for the server's lifetime: a generated in-memory token lives in a folder it owns.
+    admin_auth: AdminAuth,
     host_registration: Option<HostRegistration>,
     data_task: azuniverse_runtime::anyspawn::JoinHandle<()>,
     admin_task: azuniverse_runtime::anyspawn::JoinHandle<()>,
@@ -148,6 +159,12 @@ pub struct RunningServer {
 }
 
 impl RunningServer {
+    /// The bearer token the admin listener requires, for a client in the same process.
+    #[must_use]
+    pub fn admin_token(&self) -> &AdminToken {
+        self.admin_auth.token()
+    }
+
     /// Signals graceful shutdown, deregisters from any supervising `azuniverse` host,
     /// and awaits drain of both listeners.
     pub async fn stop(self) {
@@ -320,7 +337,14 @@ pub async fn start_server(
         options.test_clock.clone(),
         Arc::clone(&metrics),
     );
-    let admin = Admin::new("azcrate", env!("CARGO_PKG_VERSION"))
+    let admin_auth = match options.admin_auth {
+        Some(auth) => auth,
+        None => AdminAuth::new(
+            "azcrate",
+            AdminToken::generate().into_app_err("failed to generate an admin token")?,
+        ),
+    };
+    let admin = Admin::new("azcrate", env!("CARGO_PKG_VERSION"), admin_auth.clone())
         .with_access(options.admin_access)
         .with_readiness(readiness.clone())
         .with_health(health_registry)
@@ -395,7 +419,15 @@ pub async fn start_server(
 
     let host_registration = match options.host_admin_url.as_deref() {
         Some(url) if !url.trim().is_empty() => {
-            HostRegistration::register(url, admin_addr, &external_origin, data_addr.port()).await
+            HostRegistration::register(
+                url,
+                options.host_admin_token,
+                admin_auth.token().clone(),
+                admin_addr,
+                &external_origin,
+                data_addr.port(),
+            )
+            .await
         }
         _ => None,
     };
@@ -416,6 +448,7 @@ pub async fn start_server(
         metrics,
         readiness,
         shutdown,
+        admin_auth,
         host_registration,
         data_task,
         admin_task,

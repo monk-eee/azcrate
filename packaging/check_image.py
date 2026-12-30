@@ -74,6 +74,9 @@ def check(image: str, version: str) -> None:
         with tempfile.TemporaryDirectory() as directory:
             ca = str(Path(directory) / "ca.pem")
             run("docker", "cp", f"{name}:/data/azcrate-ca.pem", ca)
+            token_file = Path(directory) / "admin-token"
+            run("docker", "cp", f"{name}:/data/admin-token", str(token_file))
+            bearer = f"Authorization: Bearer {token_file.read_text(encoding='utf-8').strip()}"
             catalog = f"{REGISTRY}/v2/_catalog"
             upload = f"{REGISTRY}/v2/demo/app/blobs/uploads/"
             delete = f"{REGISTRY}/v2/demo/app/manifests/1"
@@ -85,11 +88,14 @@ def check(image: str, version: str) -> None:
                 ("403", catalog, ("-H", "Origin: https://other.example.com")),
                 ("202", upload, ("-X", "POST")),
                 ("405", delete, ("-X", "DELETE")),
-                ("200", f"{ADMIN}/status", ("-H", "Host: azcrate:10061")),
-                ("403", f"{ADMIN}/status", ("-H", "Host: other.example.com")),
+                ("200", f"{ADMIN}/readyz", ()),
+                ("200", f"{ADMIN}/status", ("-H", "Host: azcrate:10061", "-H", bearer)),
+                ("401", f"{ADMIN}/status", ("-H", "Host: azcrate:10061")),
+                ("403", f"{ADMIN}/status", ("-H", "Host: other.example.com", "-H", bearer)),
             ):
                 got = http_status(url, "--cacert", ca, *options)
-                print(f"{got} {' '.join(options)} {url}")
+                shown = " ".join("Authorization: Bearer ***" if o == bearer else o for o in options)
+                print(f"{got} {shown} {url}")
                 if got != want:
                     raise RuntimeError(f"expected {want}, got {got}")
     finally:
