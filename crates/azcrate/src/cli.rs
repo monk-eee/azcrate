@@ -228,6 +228,7 @@ pub fn main() -> ExitCode {
 fn run() -> Result<(), AppError> {
     let cli = Cli::parse();
     let defaults = RuntimeDefaults {
+        product: "azcrate",
         admin_port: DEFAULT_ADMIN_PORT,
         location: PathBuf::from("./data"),
     };
@@ -296,10 +297,22 @@ fn run() -> Result<(), AppError> {
             .into_app_err("seed runtime failed")?
         }
         Command::Status(cmd) => {
-            let admin_url = format!("http://{}", runtime.admin_addr);
-            let path = if cmd.ready { "/readyz" } else { "/status" };
-            let resp = admin_get(&admin_url, path)
-                .into_app_err("failed to query Azcrate admin endpoint")?;
+            let resp = if cmd.ready {
+                admin_get(&runtime.admin_url(), "/readyz")
+            } else {
+                runtime
+                    .admin_client()
+                    .into_app_err("failed to read the Azcrate admin token")?
+                    .get("/status")
+            }
+            .into_app_err("failed to query Azcrate admin endpoint")?;
+            if resp.status == 401 {
+                return Err(AppError::new(
+                    "the Azcrate admin API refused the request (HTTP 401): pass the same \
+                     --location as serve, or set AZCRATE_ADMIN_TOKEN or AZCRATE_ADMIN_TOKEN_FILE \
+                     (or --admin-token-file) to the server's admin token",
+                ));
+            }
             if cmd.ready && resp.status != 200 {
                 return Err(AppError::new(format!(
                     "azcrate is not ready (HTTP {}): {}",
@@ -396,6 +409,17 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
     let allow_upstream_deletes = cmd.allow_upstream_deletes || upstream_deletes_from_env()?;
 
     let host_admin_url = std::env::var(host_reg::ADMIN_URL_ENV).ok();
+    let host_admin_token = host_reg::host_admin_token(
+        std::env::var(host_reg::ADMIN_TOKEN_ENV).ok().as_deref(),
+        std::env::var(host_reg::ADMIN_TOKEN_FILE_ENV)
+            .ok()
+            .as_deref(),
+    )
+    .map_err(AppError::new)?;
+    let admin_auth = runtime
+        .load_admin_token()
+        .into_app_err("failed to load the Azcrate admin token")?;
+    let admin_notice = runtime.clone();
 
     let boot = BootOptions::new("azcrate");
     block_on_with(&boot, |_| async move {
@@ -426,6 +450,7 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
             allow_hosts,
             allow_origins,
             admin_access,
+            admin_auth: Some(admin_auth),
             allow_upstream_deletes,
             seed_file: runtime.seed,
             access,
@@ -437,9 +462,11 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
                 .unwrap_or(crate::registry::DEFAULT_MAX_CONCURRENT_REQUESTS),
             header_timeout: Duration::from_secs(cmd.upstream_timeout_secs.max(1)),
             host_admin_url,
+            host_admin_token,
         };
 
         let server = start_server(options, shutdown.clone()).await?;
+        admin_notice.log_admin_address(server.admin_addr);
         shutdown.wait().await;
         server.stop().await;
         Ok::<(), AppError>(())

@@ -4,6 +4,21 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+Azcrate now uses Azuniverse `0.4.0`, whose admin API needs a token. This changes how you call the admin listener (`10061`); the registry (`10060`) is unchanged.
+
+### Security
+
+- **The admin API needs a token.** Every admin route except `/healthz` and `/readyz` now answers `401` without `Authorization: Bearer <token>`: `/status`, `/metrics`, `/requests`, `/faults` and `/clock`. Before, any program that could reach the port could read recent requests and change faults or the test clock.
+  - By default, Azcrate creates a random token in `admin-token` in the data folder and reuses it. With `--in-memory`, it is in a temporary file. The log names the file, never the token.
+  - To choose the token, set `AZCRATE_ADMIN_TOKEN` or `AZCRATE_ADMIN_TOKEN_FILE`, or pass `--admin-token-file`.
+  - **If a script or monitor reads `/status` or `/metrics`,** send the token. Health checks that use `/readyz` or `azcrate status --ready` need no change.
+- **`--bind 0.0.0.0` no longer opens the admin listener.** It stays on `127.0.0.1` unless you add `--admin-bind same` or set `AZCRATE_ADMIN_BIND=same`. The container image's default command sets it, so its published `10061` port still answers.
+
+### Changed
+
+- **`azcrate status`** sends the admin token. Pass the same `--location` as `serve`, or set the same token variable. It explains a `401`.
+- **Registration with an Azuniverse host** sends the host's token from `AZUNIVERSE_ADMIN_TOKEN` or `AZUNIVERSE_ADMIN_TOKEN_FILE`, and gives the host Azcrate's own token so the Workbench can still call Azcrate's admin API. It needs an Azuniverse `0.4.0` or later host. Setting both variables stops the start.
+- Updated to Azuniverse `0.4.0`.
 ## [0.1.6] - 2026-12-24
 
 Upgrade if other people have an account on the same Windows computer, or if you use `--test-clock`. You don't have to change any settings.

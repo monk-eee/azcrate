@@ -405,6 +405,7 @@ fn other_websites_can_neither_read_nor_change_admin_state() -> Result<(), AppErr
         options.admin_access = AdminAccess::new().allow_hosts(["admin.example.com".parse()?]);
         let server = start_server(options, Shutdown::new()).await?;
         let own = format!("Host: {}", server.admin_addr);
+        let bearer = format!("Authorization: {}", server.admin_token().bearer());
         let admin = async |method: &str, path: &str, headers: &[&str]| {
             let stream = TcpStream::connect(server.admin_addr).await?;
             exchange(stream, method, path, headers).await
@@ -437,6 +438,33 @@ fn other_websites_can_neither_read_nor_change_admin_state() -> Result<(), AppErr
         assert!(clock.is_frozen());
         assert_eq!(faults.snapshot()?.rules.len(), 1);
 
+        // A trusted host still needs the admin token, except on the probes.
+        let wrong = format!("Authorization: Bearer {}", "w".repeat(40));
+        for (method, path) in [
+            ("GET", "/status"),
+            ("GET", "/metrics"),
+            ("GET", "/requests"),
+            ("GET", "/faults"),
+            ("POST", "/clock/resume"),
+            ("DELETE", "/faults"),
+        ] {
+            for headers in [vec![own.as_str()], vec![own.as_str(), wrong.as_str()]] {
+                let reply = admin(method, path, &headers).await?;
+                assert_eq!(reply.status, 401, "{method} {path} {headers:?}");
+                assert!(
+                    reply.head.contains("www-authenticate: bearer"),
+                    "{method} {path}"
+                );
+                assert!(!reply.body.contains(server.admin_token().expose()));
+            }
+        }
+        assert!(clock.is_frozen());
+        assert_eq!(faults.snapshot()?.rules.len(), 1);
+        for path in ["/healthz", "/readyz"] {
+            let reply = admin("GET", path, &[own.as_str()]).await?;
+            assert_eq!(reply.status, 200, "{path} needs no token");
+        }
+
         for (method, path, host, status) in [
             ("GET", "/readyz", "Host: other.example.com", 200),
             ("GET", "/status", "Host: admin.example.com:10061", 200),
@@ -444,7 +472,7 @@ fn other_websites_can_neither_read_nor_change_admin_state() -> Result<(), AppErr
             ("POST", "/clock/resume", own.as_str(), 204),
             ("DELETE", "/faults", own.as_str(), 204),
         ] {
-            let reply = admin(method, path, &[host]).await?;
+            let reply = admin(method, path, &[host, bearer.as_str()]).await?;
             assert_eq!(reply.status, status, "{method} {path} {host}");
         }
         assert!(!clock.is_frozen());
@@ -456,6 +484,9 @@ fn other_websites_can_neither_read_nor_change_admin_state() -> Result<(), AppErr
     })?
 }
 
+/// The admin token the binary tests give `azcrate serve` and `azcrate status`.
+const TEST_ADMIN_TOKEN: &str = "azcrate-request-guard-test-admin-token";
+
 fn serve_command(registry: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_azcrate"));
     command
@@ -463,8 +494,26 @@ fn serve_command(registry: &str) -> Command {
         .args(["--port", "0", "--admin-port", "0", "--in-memory"])
         .args(["--allow-insecure-http", "--log-format", "json"])
         .env_remove("AZUNIVERSE_ADMIN_URL")
+        .env_remove("AZCRATE_ADMIN_TOKEN_FILE")
+        .env_remove("AZCRATE_ADMIN_BIND")
+        .env("AZCRATE_ADMIN_TOKEN", TEST_ADMIN_TOKEN)
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
+    command
+}
+
+fn status_command(admin: SocketAddr, token: Option<&str>) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_azcrate"));
+    command
+        .args(["status", "--in-memory", "--admin-port"])
+        .arg(admin.port().to_string())
+        .env_remove("AZCRATE_ADMIN_TOKEN_FILE")
+        .env_remove("AZCRATE_ADMIN_TOKEN")
+        .env_remove("AZCRATE_ADMIN_BIND")
+        .stdin(Stdio::null());
+    if let Some(token) = token {
+        command.env("AZCRATE_ADMIN_TOKEN", token);
+    }
     command
 }
 
@@ -531,9 +580,43 @@ fn binary_reads_names_and_origins_from_flags_and_environment() -> Result<(), App
             (admin, "/status", vec!["Host: one.example.com"], 403),
         ] {
             let stream = TcpStream::connect(listener).await?;
+            let bearer = format!("Authorization: Bearer {TEST_ADMIN_TOKEN}");
+            let mut headers: Vec<&str> = headers.into_iter().collect();
+            if listener == admin {
+                headers.push(&bearer);
+            }
             let reply = exchange(stream, "GET", path, &headers).await?;
             assert_eq!(reply.status, status, "{path} {headers:?}");
         }
+
+        // `azcrate status` sends the token from AZCRATE_ADMIN_TOKEN, and explains a refusal.
+        let ok = spawn_blocking(move || status_command(admin, Some(TEST_ADMIN_TOKEN)).output())
+            .await??;
+        let stdout = String::from_utf8_lossy(&ok.stdout);
+        assert!(
+            ok.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ok.stderr)
+        );
+        assert!(stdout.contains("azcrate"), "{stdout}");
+        let refused = spawn_blocking(move || status_command(admin, None).output()).await??;
+        assert!(!refused.status.success());
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            error.contains("401") && error.contains("AZCRATE_ADMIN_TOKEN"),
+            "{error}"
+        );
+        let ready = spawn_blocking(move || {
+            let mut command = status_command(admin, None);
+            command.arg("--ready");
+            command.output()
+        })
+        .await??;
+        assert!(
+            ready.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ready.stderr)
+        );
         drop(child);
 
         for (name, value) in [

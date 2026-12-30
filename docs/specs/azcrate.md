@@ -24,7 +24,7 @@ Azcrate provides local **Azure Container Registry (ACR)** and **OCI Distribution
 Azcrate uses the next unassigned 10-port block in the Azuniverse port registry (following Azguard `10050`–`10051`):
 
 - `10060`: Registry OCI/ACR data listener (trusted HTTPS by default via `azuniverse-tls`; `--allow-insecure-http` for explicit isolated HTTP dev).
-- `10061`: Loopback admin listener (`/healthz`, `/readyz`, `/status`, `/metrics`, `/requests`, opt-in `/faults`, `/clock`).
+- `10061`: Admin listener, loopback by default (`/healthz`, `/readyz`, `/status`, `/metrics`, `/requests`, opt-in `/faults`, `/clock`).
 
 All tests bind ephemeral port `0`. Data and admin listeners are always distinct.
 
@@ -41,7 +41,17 @@ The rules are shared by the emulator family and come from `azuniverse-runtime` (
 
 **Admin listener.** On loopback it answers loopback names and addresses. On any other address it also answers IP addresses, single-label names and private suffixes. `--allow-admin-host` / `AZCRATE_ALLOW_ADMIN_HOST` adds names. `Origin`, when present, must match the address. `/healthz` and `/readyz` answer any name when there is no `Origin`. Refusals are `403` JSON with `error` set to `forbidden`.
 
-`--bind` applies to both listeners. Neither check is authentication.
+`--bind` applies to the registry listener. With a non-loopback `--bind`, the admin listener stays on `127.0.0.1` unless `--admin-bind same` / `AZCRATE_ADMIN_BIND=same` puts it on the same address. Neither check is authentication.
+
+### 3.2 Admin token
+
+The admin token follows Azuniverse ADR-0031 through `azuniverse-runtime` (`RuntimeConfig::load_admin_token`, `AdminAuth`, `AdminClient`); Azcrate has no token code of its own.
+
+- Every admin route and method except exact `/healthz` and `/readyz` requires `Authorization: Bearer <token>`, including Azcrate's `/requests`, `/faults` and `/clock`. `AdminAccess` runs first, so a refused host or page gets `403` before the token check. A missing or malformed token gets `401` with `WWW-Authenticate: Bearer realm="azcrate admin"`; a wrong one adds `error="invalid_token"`. Nothing turns the check off.
+- Source order: `--admin-token-file`, then `AZCRATE_ADMIN_TOKEN` or `AZCRATE_ADMIN_TOKEN_FILE` (both set stops the start), then `admin-token` in `--location`, generated with 256 random bits on first start. `--in-memory` generates into a private temporary folder kept for the server's lifetime. The log names the file or variable, never the value.
+- `azcrate status` reads the token the same way without creating one; `azcrate status --ready` uses open `/readyz`.
+- Host registration (`AZUNIVERSE_ADMIN_URL`) sends the host's token from `AZUNIVERSE_ADMIN_TOKEN` or `AZUNIVERSE_ADMIN_TOKEN_FILE` (both set stops the start) and announces a loopback `admin_url` with Azcrate's own `admin_token`, which the host uses only for its own admin calls. A refused or failed registration logs a warning and never stops the start. Registration needs an Azuniverse `0.4.0` or later host.
+- The container image runs `--bind 0.0.0.0 --admin-bind same` and generates its token into `/data/admin-token`; it bakes in no credential. Deployments that call `/status` or `/metrics` from outside mount a secret and set `AZCRATE_ADMIN_TOKEN_FILE`.
 
 ## 4. Protocol contracts
 

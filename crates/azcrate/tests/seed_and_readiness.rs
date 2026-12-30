@@ -168,15 +168,19 @@ fn liveness_checks_process_while_readiness_tracks_backend_and_metrics_stay_bound
         assert_eq!(h_st, StatusCode::OK);
         assert_eq!(r_st, StatusCode::OK);
 
+        // Every admin route but the probes needs the bearer token.
+        let (m_anon, _, _) = admin.get_bounded(Method::GET, "/metrics", None).await?;
+        assert_eq!(m_anon, StatusCode::UNAUTHORIZED);
+
         // Send a request to a unique repository name and verify /metrics does NOT emit unbounded repo labels.
         let data =
             UpstreamClient::new(server.external_origin.clone(), &[], DEFAULT_HEADER_TIMEOUT)?;
         let _ = data
             .get_bounded(Method::GET, "/v2/unique-unbounded-repo-xyz/tags/list", None)
             .await?;
-        let (m_st, _, m_body) = admin.get_bounded(Method::GET, "/metrics", None).await?;
-        assert_eq!(m_st, StatusCode::OK);
-        let metrics_text = String::from_utf8_lossy(&m_body);
+        let metrics = common::admin_get(&server, "/metrics").await?;
+        assert_eq!(metrics.status, 200);
+        let metrics_text = metrics.body;
         assert!(metrics_text.contains("azcrate_requests_total{route=\"oci_list\"}"));
         assert!(
             !metrics_text.contains("unique-unbounded-repo-xyz"),

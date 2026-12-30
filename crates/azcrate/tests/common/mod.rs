@@ -738,3 +738,15 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     }
     None
 }
+
+/// GETs `path` from a running server's admin API, sending its bearer token.
+pub async fn admin_get(
+    server: &azcrate::RunningServer,
+    path: &'static str,
+) -> Result<azuniverse_runtime::AdminResponse, ohno::AppError> {
+    let client = azuniverse_runtime::AdminClient::new(
+        format!("http://{}", server.admin_addr),
+        Some(server.admin_token().clone()),
+    );
+    Ok(azuniverse_runtime::exec::spawn_blocking(move || client.get(path)).await??)
+}
