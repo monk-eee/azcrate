@@ -20,7 +20,7 @@ Azcrate delegates content-addressed storage, upload sessions, and garbage collec
 
 ## Status
 
-**[`v0.1.6`](https://github.com/monk-eee/azcrate/releases/tag/v0.1.6) published (`azcrate-oci` and `azcrate` on [crates.io](https://crates.io/crates/azcrate), Homebrew `monk-eee/tap/azcrate`, multi-arch `ghcr.io/monk-eee/azcrate:0.1.6`, and 6 signed native binaries on GitHub Releases).**
+**Published releases are on the [latest release page](https://github.com/monk-eee/azcrate/releases/latest), which lists that release's native binaries and container image. For the installs that release offers, read the README it shipped with: open the release's tag from that page, or choose it on the [tags page](https://github.com/monk-eee/azcrate/tags).** Image tags in the examples below are the version in [`Cargo.toml`](Cargo.toml). Until that version has its own release page, it is the target of the next release and not yet published, so use the latest release's version with the examples in its own README, because flags can differ between versions.
 
 - **Control experiment verified**: CNCF Distribution `3.0.0` (`docker.io/library/registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e`) passed live ORAS `v1.2.3` push, tag-to-digest resolution, tag move + immutable old-digest pull, nested repositories, and negative checks. See the [control experiment report](docs/control-experiment.md).
 - **Streaming OCI Distribution v2 facade**: Zero full-layer buffering between Axum and Hyper on `arty` workers. Measured **2–3 MiB RSS delta** while streaming a 256 MiB layer (budget: `< 64 MiB`). Preserves raw paths, opaque upload query state, `Range` (`206`/`416`), `ETag`, `Docker-Content-Digest`, `HEAD` semantics, and negotiated media types; strips hop-by-hop headers and client credentials; rewrites only backend-owned `Location`/`Link` URLs.
@@ -59,8 +59,8 @@ Or run the multi-arch distroless container from GHCR against an existing Distrib
 
 ```sh
 docker run --rm -p 127.0.0.1:10060:10060 -p 127.0.0.1:10061:10061 \
-  ghcr.io/monk-eee/azcrate:0.1.6 \
-  serve --registry http://host.docker.internal:5000 --bind 0.0.0.0 --allow-insecure-http
+  ghcr.io/monk-eee/azcrate:0.2.0 \
+  serve --registry http://host.docker.internal:5000 --bind 0.0.0.0 --admin-bind same --allow-insecure-http
 ```
 
 ### Verify readiness and push/query artifacts
@@ -157,7 +157,7 @@ azcrate serve \
 
 ### GitHub Actions
 
-Pair the pinned CNCF Distribution `3.0.0` service with `ghcr.io/monk-eee/azcrate:0.1.6` (its default `CMD` targets `http://distribution:5000`):
+Pair the pinned CNCF Distribution `3.0.0` service with `ghcr.io/monk-eee/azcrate:0.2.0` (its default `CMD` targets `http://distribution:5000`):
 
 ```yaml
 jobs:
@@ -167,7 +167,7 @@ jobs:
       distribution:
         image: registry:3.0.0
       azcrate:
-        image: ghcr.io/monk-eee/azcrate:0.1.6
+        image: ghcr.io/monk-eee/azcrate:0.2.0
         ports:
           - 10060:10060
           - 10061:10061
@@ -197,7 +197,7 @@ resources:
     - container: distribution
       image: registry:3.0.0
     - container: azcrate
-      image: ghcr.io/monk-eee/azcrate:0.1.6
+      image: ghcr.io/monk-eee/azcrate:0.2.0
       ports:
         - 10060:10060
         - 10061:10061

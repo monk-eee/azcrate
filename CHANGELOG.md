@@ -4,7 +4,13 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
-Azcrate now uses Azuniverse `0.4.0`, whose admin API needs a token. This changes how you call the admin listener (`10061`); the registry (`10060`) is unchanged.
+## [0.2.0] - 2026-12-30
+
+The admin listener (`10061`) now needs a token, and `--bind 0.0.0.0` no longer opens it. Registry clients on `10060` need no change. Check these before you upgrade:
+
+- **Something reads `/status`, `/metrics` or `/requests`, or changes `/faults` or `/clock`:** send `Authorization: Bearer <token>`. The token is in `admin-token` in the `--location` folder, or set your own with `AZCRATE_ADMIN_TOKEN` or `AZCRATE_ADMIN_TOKEN_FILE`. Probes on `/healthz` and `/readyz`, and `azcrate status --ready`, keep working without one.
+- **You start Azcrate with `--bind 0.0.0.0` yourself and call `10061` from outside its machine or container:** add `--admin-bind same`. The image's default command already has it, so containers started without a command of their own need nothing.
+- **You run Azcrate under an Azuniverse host (`AZUNIVERSE_ADMIN_URL`):** use an Azuniverse `0.4.0` or later host and give Azcrate its token (`azuniverse up` does). Otherwise Azcrate still starts, but isn't registered and logs why.
 
 ### Security
 
@@ -19,6 +25,7 @@ Azcrate now uses Azuniverse `0.4.0`, whose admin API needs a token. This changes
 - **`azcrate status`** sends the admin token. Pass the same `--location` as `serve`, or set the same token variable. It explains a `401`.
 - **Registration with an Azuniverse host** sends the host's token from `AZUNIVERSE_ADMIN_TOKEN` or `AZUNIVERSE_ADMIN_TOKEN_FILE`, and gives the host Azcrate's own token so the Workbench can still call Azcrate's admin API. It needs an Azuniverse `0.4.0` or later host. Setting both variables stops the start.
 - Updated to Azuniverse `0.4.0`.
+
 ## [0.1.6] - 2026-12-24
 
 Upgrade if other people have an account on the same Windows computer, or if you use `--test-clock`. You don't have to change any settings.

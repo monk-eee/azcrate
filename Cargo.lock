@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "azcrate"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "axum",
  "azcrate-oci",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "azcrate-oci"
-version = "0.1.6"
+version = "0.2.0"
 dependencies = [
  "bolero",
  "http",
