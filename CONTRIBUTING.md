@@ -72,7 +72,13 @@ pull request.
 4. Publish the crates once that release is finished:
 
    ```sh
-   gh workflow run publish-crates.yml --ref vX.Y.Z -f dry_run=false -f auth_mode=bootstrap_token
+   gh workflow run publish-crates.yml --ref vX.Y.Z -f dry_run=false
    ```
 
    It stops if it isn't started from the tag, or if the tag's release didn't succeed.
+   It signs in with [crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing)
+   (`auth_mode: oidc`, the default). `azcrate` and `azcrate-oci` trust repository
+   `monk-eee/azcrate`, workflow `publish-crates.yml` and environment `release`; no registry
+   token is stored. `auth_mode: bootstrap_token` is only for creating a new crate: add a
+   short-lived `CARGO_REGISTRY_TOKEN` to the `release` environment, publish, register Trusted
+   Publishing for the crate, then delete the secret and revoke the token.
