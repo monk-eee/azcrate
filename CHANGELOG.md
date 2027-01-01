@@ -4,6 +4,15 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- CI replays the README's `<!-- replay -->` blocks (`azcrate --version` and `azcrate --help`)
+  against the build on every system the Rust checks run on, with Azuniverse's shared
+  `replay-docs.py` and a new [replay.toml](replay.toml); see
+  [CONTRIBUTING](CONTRIBUTING.md#replaying-documented-commands) (Azuniverse ADR-0032).
+  `serve` isn't replayed yet: it announces its listeners only in its log on standard error,
+  and the replay reads standard output.
+
 ## [0.2.0] - 2026-12-30
 
 The admin listener (`10061`) now needs a token, and `--bind 0.0.0.0` no longer opens it. Registry clients on `10060` need no change. Check these before you upgrade:
