@@ -48,6 +48,33 @@ azcrate up --engine auto --location ./data
 # azcrate down --location ./data --clean
 ```
 
+Check what you installed. CI runs these against the build and compares the output ([CONTRIBUTING](CONTRIBUTING.md#replaying-documented-commands)):
+
+<!-- replay -->
+```console
+$ azcrate --version
+azcrate [version]
+```
+
+<!-- replay -->
+```console
+$ azcrate --help
+...
+Usage: azcrate [OPTIONS] <COMMAND>
+
+Commands:
+  serve        Serve the Azcrate OCI/ACR facade against one fixed private OCI registry backend
+  up           Start an owned pinned Distribution backend container (optional local convenience)
+  down         Stop and remove only the owned backend container recorded under `--location`
+  seed         Apply a bounded TOML artifact seed manifest directly against an OCI registry origin
+  status       Query a running Azcrate instance via its admin endpoint
+  conformance  Export the canonical Azcrate conformance manifest (`json` or `markdown`)
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+...
+```
+
 **Option B: bring your own Distribution backend** (defaults to trusted HTTPS with a generated local CA at `./data/azcrate-ca.pem`; pass `--allow-insecure-http` for plaintext local testing):
 
 ```sh

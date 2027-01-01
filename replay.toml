@@ -1,0 +1,21 @@
+# Replays the `<!-- replay -->` console blocks in this repository's pages against the
+# workspace build with Azuniverse's shared scripts/replay-docs.py (Azuniverse ADR-0032).
+program = "azcrate"
+package = "azcrate"
+env_prefix = "AZCRATE_"
+host_subcommands = ["serve"]
+
+# The replay reads a background host's standard output, but `serve` announces its listeners
+# only in its log on standard error, so no page replays `serve` yet. These patterns match the
+# JSON log line `serve` writes once both listeners are bound.
+
+# The OCI Distribution v2 and ACR data plane, HTTPS unless --allow-insecure-http.
+[[ports]]
+port = 10060
+announce = '^\{.*"data_url":"https?://[^:/"]+:(\d+)"'
+flag = "--port"
+
+[[ports]]
+port = 10061
+announce = '^\{.*"admin_addr":"[^"]*:(\d+)"'
+flag = "--admin-port"
