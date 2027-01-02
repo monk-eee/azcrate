@@ -21,11 +21,14 @@ use azuniverse_identity::{
 };
 use azuniverse_runtime::boot::{BootOptions, block_on_with, disable_seismograph_recording};
 use azuniverse_runtime::{
-    AdminAccessArgs, AllowedHost, ConformanceCommand, RuntimeArgs, RuntimeDefaults, Shutdown,
-    WebOrigin, admin_get, init_logging, print_error, shutdown_on_signal, validate_bind_safety,
+    AdminAccessArgs, AdminAuth, AdminTokenSource, AllowedHost, ConformanceCommand, RuntimeArgs,
+    RuntimeDefaults, Shutdown, WebOrigin, admin_get, init_logging, print_error, shutdown_on_signal,
+    validate_bind_safety,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use ohno::{AppError, IntoAppError as _};
+use std::io::Write as _;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -38,7 +41,9 @@ const ALLOW_ADMIN_HOST_ENV: &str = "AZCRATE_ALLOW_ADMIN_HOST";
 #[command(
     name = "azcrate",
     version,
-    about = "Local Azure Container Registry (ACR) and OCI compatibility facade built on Azuniverse"
+    about = "Local Azure Container Registry (ACR) and OCI compatibility facade built on Azuniverse",
+    // Without this, `--help` shows the flattened `RuntimeArgs` doc comment as the description.
+    long_about = None
 )]
 struct Cli {
     #[command(flatten)]
@@ -419,6 +424,8 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
     let admin_auth = runtime
         .load_admin_token()
         .into_app_err("failed to load the Azcrate admin token")?;
+    let token_source = admin_token_source(&admin_auth, &runtime.admin_token);
+    let data_scheme = if tls.is_some() { "https" } else { "http" };
     let admin_notice = runtime.clone();
 
     let boot = BootOptions::new("azcrate");
@@ -467,11 +474,54 @@ fn run_serve(runtime: azuniverse_runtime::RuntimeConfig, cmd: ServeCmd) -> Resul
 
         let server = start_server(options, shutdown.clone()).await?;
         admin_notice.log_admin_address(server.admin_addr);
+        announce_listeners(
+            data_scheme,
+            server.data_addr,
+            server.admin_addr,
+            &token_source,
+        );
         shutdown.wait().await;
         server.stop().await;
         Ok::<(), AppError>(())
     })
     .into_app_err("Azcrate runtime exited with error")?
+}
+
+/// Says where the admin token is, never the token itself.
+fn admin_token_source(auth: &AdminAuth, source: &AdminTokenSource) -> String {
+    match (auth.file(), source) {
+        (Some(path), _) => format!(
+            "azcrate admin token file: {}",
+            std::path::absolute(path)
+                .unwrap_or_else(|_| path.to_owned())
+                .display()
+        ),
+        (None, AdminTokenSource::Variable { name, .. }) => {
+            format!("azcrate admin token variable: {name}")
+        }
+        (None, _) => "azcrate admin token variable: AZCRATE_ADMIN_TOKEN".to_owned(),
+    }
+}
+
+/// The URL a client on this machine uses: an unspecified address becomes loopback.
+fn local_url(scheme: &str, addr: SocketAddr) -> String {
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    format!("{scheme}://{}", SocketAddr::new(ip, addr.port()))
+}
+
+/// Prints the bound listeners and where the admin token is, once both listeners are bound.
+fn announce_listeners(data_scheme: &str, data: SocketAddr, admin: SocketAddr, token_source: &str) {
+    // Scripts read these lines to find ephemeral ports. One may close standard output once it
+    // has what it needs, which must not end the server as `println!` would.
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "azcrate data plane: {}", local_url(data_scheme, data));
+    let _ = writeln!(out, "azcrate admin: {}", local_url("http", admin));
+    let _ = writeln!(out, "{token_source}");
+    let _ = out.flush();
 }
 
 fn upstream_deletes_from_env() -> Result<bool, AppError> {

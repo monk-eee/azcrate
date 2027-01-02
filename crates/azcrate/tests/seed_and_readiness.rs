@@ -250,3 +250,98 @@ fn a_log_file_that_cannot_be_opened_stops_the_start() -> Result<(), AppError> {
     assert_eq!(output.status.code(), Some(1));
     Ok(())
 }
+
+/// The admin token `serve_announces_its_listeners_on_standard_output` gives the binary.
+const ANNOUNCE_TEST_TOKEN: &str = "azcrate-announce-test-admin-token-value";
+
+#[test]
+fn serve_announces_its_listeners_on_standard_output() -> Result<(), AppError> {
+    use std::io::{BufRead as _, BufReader};
+
+    let child = Command::new(env!("CARGO_BIN_EXE_azcrate"))
+        .args(["serve", "--registry", "http://127.0.0.1:9"])
+        .args(["--port", "0", "--admin-port", "0", "--in-memory"])
+        .arg("--allow-insecure-http")
+        .env_remove("AZUNIVERSE_ADMIN_URL")
+        .env_remove("AZCRATE_ADMIN_TOKEN_FILE")
+        .env_remove("AZCRATE_ADMIN_BIND")
+        .env("AZCRATE_ADMIN_TOKEN", ANNOUNCE_TEST_TOKEN)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut child = KillOnDrop(child);
+    let stdout = child
+        .0
+        .stdout
+        .take()
+        .ok_or_else(|| AppError::new("missing stdout"))?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let lines: Vec<String> = BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+            .take(3)
+            .collect();
+        let _ = sender.send(lines);
+    });
+    let lines = receiver
+        .recv_timeout(Duration::from_secs(60))
+        .map_err(|_| AppError::new("azcrate printed no listeners within 60 seconds"))?;
+    let [data, admin, token] = lines.as_slice() else {
+        return Err(AppError::new(format!("azcrate printed {lines:?}")));
+    };
+    let port = |line: &str, prefix: &str| -> Result<u16, AppError> {
+        let addr = line
+            .strip_prefix(prefix)
+            .ok_or_else(|| AppError::new(format!("unexpected line {line:?}")))?;
+        let port = addr.parse::<std::net::SocketAddr>()?.port();
+        assert_ne!(port, 0, "{line}");
+        Ok(port)
+    };
+    let data_port = port(data, "azcrate data plane: http://")?;
+    let admin_port = port(admin, "azcrate admin: http://")?;
+    assert_ne!(data_port, admin_port);
+    assert_eq!(token, "azcrate admin token variable: AZCRATE_ADMIN_TOKEN");
+    assert!(
+        lines.iter().all(|line| !line.contains(ANNOUNCE_TEST_TOKEN)),
+        "{lines:?}"
+    );
+
+    // The printed admin port is the one the listener really bound.
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", admin_port))?;
+    std::io::Write::write_all(
+        &mut stream,
+        b"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )?;
+    let mut reply = String::new();
+    std::io::Read::read_to_string(&mut stream, &mut reply)?;
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    Ok(())
+}
+
+#[test]
+fn long_help_describes_azcrate_itself() -> Result<(), AppError> {
+    let output = Command::new(env!("CARGO_BIN_EXE_azcrate"))
+        .arg("--help")
+        .output()?;
+    assert!(output.status.success());
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        help.starts_with(
+            "Local Azure Container Registry (ACR) and OCI compatibility facade built on Azuniverse"
+        ),
+        "{help}"
+    );
+    assert!(!help.contains("Flags shared by every product"), "{help}");
+    Ok(())
+}
+
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}

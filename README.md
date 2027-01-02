@@ -59,7 +59,8 @@ azcrate [version]
 <!-- replay -->
 ```console
 $ azcrate --help
-...
+Local Azure Container Registry (ACR) and OCI compatibility facade built on Azuniverse
+
 Usage: azcrate [OPTIONS] <COMMAND>
 
 Commands:
@@ -80,6 +81,18 @@ Options:
 ```sh
 docker run -d --rm --name azcrate-dist -p 127.0.0.1:5000:5000 registry:3.0.0
 azcrate serve --registry http://127.0.0.1:5000 --location ./data
+```
+
+`serve` prints where its listeners are and which file or variable holds the admin token, never the token itself. It starts even when the registry isn't reachable yet: `/healthz` answers, and `/readyz` answers `503` until the registry does.
+
+<!-- replay -->
+```console
+$ azcrate serve --in-memory --allow-insecure-http --registry http://127.0.0.1:9 &
+azcrate data plane: http://127.0.0.1:10060
+azcrate admin: http://127.0.0.1:10061
+azcrate admin token file: [..]admin-token
+$ curl -s http://127.0.0.1:10061/healthz
+ok
 ```
 
 Or run the multi-arch distroless container from GHCR against an existing Distribution backend:
