@@ -59,7 +59,9 @@ cargo deny --all-features --locked check
 uv run scripts/audit-docs.py
 uv run scripts/audit-file-size.py
 uv run scripts/audit-packages.py
-uv run scripts/test_audits.py
+uv run python -m unittest discover -s scripts -p "test_*.py"
+uv run python -m unittest discover -s packaging -p "test_*.py"
+uv run python -m unittest discover -s tests/differential -p "test_*.py"
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for DCO sign-off and PR checklists.
