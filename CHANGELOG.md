@@ -4,6 +4,25 @@ All notable changes to Azcrate are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- CI replays the README's `<!-- replay -->` blocks (`azcrate --version` and `azcrate --help`)
+  against the build on every system the Rust checks run on, with Azuniverse's shared
+  `replay-docs.py` and a new [replay.toml](replay.toml); see
+  [CONTRIBUTING](CONTRIBUTING.md#replaying-documented-commands) (Azuniverse ADR-0032).
+  The README's `azcrate serve` block is replayed too.
+
+### Fixed
+
+- `azcrate serve` now prints its listeners on standard output once both are bound, like the
+  other Azuniverse products: `azcrate data plane: <url>`, `azcrate admin: <url>` (with the
+  real ports, so `--port 0` and `--admin-port 0` show the ones chosen), then the file or
+  variable that holds the admin token, never the token itself. Before, it reported them only
+  in its log on standard error. The JSON log line is unchanged.
+- `azcrate --help` starts with Azcrate's own description instead of the description of
+  Azuniverse's shared runtime flags ("Flags shared by every product…"); `azcrate -h` was
+  already right.
+
 ## [0.2.0] - 2026-12-30
 
 The admin listener (`10061`) now needs a token, and `--bind 0.0.0.0` no longer opens it. Registry clients on `10060` need no change. Check these before you upgrade:

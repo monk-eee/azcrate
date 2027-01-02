@@ -26,7 +26,7 @@ Azcrate delegates content-addressed storage, upload sessions, and garbage collec
 - **Streaming OCI Distribution v2 facade**: Zero full-layer buffering between Axum and Hyper on `arty` workers. Measured **2–3 MiB RSS delta** while streaming a 256 MiB layer (budget: `< 64 MiB`). Preserves raw paths, opaque upload query state, `Range` (`206`/`416`), `ETag`, `Docker-Content-Digest`, `HEAD` semantics, and negotiated media types; strips hop-by-hop headers and client credentials; rewrites only backend-owned `Location`/`Link` URLs.
 - **ACR data-plane API subset**: `GET /acr/v1/_catalog`, `GET /acr/v1/{name}/_tags`, `GET /acr/v1/{name}/_tags/{reference}`, `GET /acr/v1/{name}/_manifests`, and `GET /acr/v1/{name}/_manifests/{digest}` with percent-encoded nested repository/digest support, `configMediaType`, `docker-distribution-api-version: registry/2.0`, `n`/`last`/`Link` pagination, and explicit `400`/`501 UNSUPPORTED` for unimplemented mutations. Never fabricates Azure timestamps or writable `changeableAttributes`. Verified against unmodified `.NET 10` `Azure.Containers.ContainerRegistry 1.2.0` ([SDK spike](tests/acr-sdk-spike/Program.cs)) and 10 sanitized live-Azure ACR captures ([differential evidence](tests/differential/evidence/azure-acr-live.md)).
 - **Deterministic faults & opt-in local identity**: Loopback `/faults` rules (`429 Retry-After`, `503`, interrupted download with clean digest recovery) via `azuniverse-faults`, plus opt-in Basic and Azguard/JWKS reader/writer RBAC (`--jwks-file` or live auto-refreshing `--jwks-url` across key rotations) with `TestClock` expiry via `azuniverse-identity`.
-- **Azuniverse host & Workbench UI discovery**: Automatically registers with a supervising `azuniverse` host when `AZUNIVERSE_ADMIN_URL` is set (`POST /discovery/register` + graceful deregistration), surfacing repositories, tags, and manifests in the Azuniverse Workbench UI Registry Explorer.
+- **Azuniverse host & Workbench UI discovery**: Automatically registers with a supervising `azuniverse` `0.4.0` or later host when `AZUNIVERSE_ADMIN_URL` and the host's admin token are set (`POST /discovery/register` + graceful deregistration), surfacing repositories, tags, and manifests in the Azuniverse Workbench UI Registry Explorer.
 - **Bounded artifact seeding**: TOML `[[artifact]]` seeding via `azuniverse-seed` with symlink containment, pre-upload SHA-256 verification, idempotency, pinned-tag conflict protection, and distinct file/manifest digest receipts.
 - **FSTOP pack, CI live integration & quality pipelines**: Declarative [`fstop/pack.yaml`](fstop/pack.yaml) + [`smokey/suite.yaml`](smokey/suite.yaml) verified offline with `fstop pack check`, a required live Distribution `3.0.0` + ORAS `v1.2.3` + `.NET` ACR SDK + Docker image CI job in [`.github/workflows/ci.yml`](.github/workflows/ci.yml), nightly Bolero parser fuzzing & scoped `cargo-mutants` in [`.github/workflows/quality.yml`](.github/workflows/quality.yml), and release/crates.io workflows in [`.github/workflows/release.yml`](.github/workflows/release.yml) and [`.github/workflows/publish-crates.yml`](.github/workflows/publish-crates.yml).
 
@@ -48,11 +48,51 @@ azcrate up --engine auto --location ./data
 # azcrate down --location ./data --clean
 ```
 
+Check what you installed. CI runs these against the build and compares the output ([CONTRIBUTING](CONTRIBUTING.md#replaying-documented-commands)):
+
+<!-- replay -->
+```console
+$ azcrate --version
+azcrate [version]
+```
+
+<!-- replay -->
+```console
+$ azcrate --help
+Local Azure Container Registry (ACR) and OCI compatibility facade built on Azuniverse
+
+Usage: azcrate [OPTIONS] <COMMAND>
+
+Commands:
+  serve        Serve the Azcrate OCI/ACR facade against one fixed private OCI registry backend
+  up           Start an owned pinned Distribution backend container (optional local convenience)
+  down         Stop and remove only the owned backend container recorded under `--location`
+  seed         Apply a bounded TOML artifact seed manifest directly against an OCI registry origin
+  status       Query a running Azcrate instance via its admin endpoint
+  conformance  Export the canonical Azcrate conformance manifest (`json` or `markdown`)
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+...
+```
+
 **Option B: bring your own Distribution backend** (defaults to trusted HTTPS with a generated local CA at `./data/azcrate-ca.pem`; pass `--allow-insecure-http` for plaintext local testing):
 
 ```sh
 docker run -d --rm --name azcrate-dist -p 127.0.0.1:5000:5000 registry:3.0.0
 azcrate serve --registry http://127.0.0.1:5000 --location ./data
+```
+
+`serve` prints where its listeners are and which file or variable holds the admin token, never the token itself. It starts even when the registry isn't reachable yet: `/healthz` answers, and `/readyz` answers `503` until the registry does.
+
+<!-- replay -->
+```console
+$ azcrate serve --in-memory --allow-insecure-http --registry http://127.0.0.1:9 &
+azcrate data plane: http://127.0.0.1:10060
+azcrate admin: http://127.0.0.1:10061
+azcrate admin token file: [..]admin-token
+$ curl -s http://127.0.0.1:10061/healthz
+ok
 ```
 
 Or run the multi-arch distroless container from GHCR against an existing Distribution backend:
@@ -141,7 +181,16 @@ azcrate serve \
   --audience <registry-audience>
 ```
 
-- **Workbench UI Registry Explorer with [Azuniverse](https://github.com/monk-eee/azuniverse):** Export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010` and the host's admin token (`AZUNIVERSE_ADMIN_TOKEN` or `AZUNIVERSE_ADMIN_TOKEN_FILE`; `azuniverse up` sets them) before `azcrate serve` to auto-register into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) (`http://127.0.0.1:10010/ui`) — browse repositories, tags, manifests, and layers, inject deterministic faults (`429 Retry-After`, `503`, interrupted streams), and advance `TestClock` in lockstep with Azguard token expiry. Registration needs an Azuniverse `0.4.0` or later host.
+- **Workbench UI Registry Explorer with [Azuniverse](https://github.com/monk-eee/azuniverse):** Export `AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010` and the host's admin token (`AZUNIVERSE_ADMIN_TOKEN` or `AZUNIVERSE_ADMIN_TOKEN_FILE`) before `azcrate serve` to auto-register into the [Azuniverse Workbench UI](https://github.com/monk-eee/azuniverse#workbench-ui) (`http://127.0.0.1:10010/ui`) — browse repositories, tags, manifests, and layers, inject deterministic faults (`429 Retry-After`, `503`, interrupted streams), and advance `TestClock` in lockstep with Azguard token expiry. Registration needs an Azuniverse `0.4.0` or later host. `azuniverse up` can't start Azcrate, because it can't pass `--registry`, so start the host and Azcrate separately with one shared token file, each in its own shell:
+
+```sh
+(umask 077 && openssl rand -hex 32 > azuniverse-admin-token)
+export AZUNIVERSE_ADMIN_TOKEN_FILE="$PWD/azuniverse-admin-token"
+azuniverse serve --in-memory
+# In a second shell, after exporting the same AZUNIVERSE_ADMIN_TOKEN_FILE:
+AZUNIVERSE_ADMIN_URL=http://127.0.0.1:10010 azcrate serve --in-memory --allow-insecure-http --registry http://127.0.0.1:5000
+```
+
 - **One-command multi-service stack:** Pass `--with-azcrate` to the [Azuniverse local stack launcher](https://github.com/monk-eee/azuniverse/blob/main/docs/local-stack.md) (`python3 examples/local-stack/up.py --mode azguard --with-ui --with-azcrate`).
 
 | Product | Azure service | Default ports | Releases |
@@ -152,6 +201,8 @@ azcrate serve \
 | **[Azbus](https://github.com/monk-eee/azbus)** | Azure Service Bus (AMQP 1.0, AtomPub, WebSockets) | `10040` AMQP, `10041` HTTP, `10042` admin | [latest](https://github.com/monk-eee/azbus/releases/latest) |
 | **[Azguard](https://github.com/monk-eee/azguard)** | Microsoft Entra ID (OIDC, OAuth 2.0, Managed Identity, MISE) | `10050` OIDC, `10051` admin | [latest](https://github.com/monk-eee/azguard/releases/latest) |
 | **Azcrate** *(this repo)* | Azure Container Registry (OCI v2 & `/acr/v1/*`) | `10060` HTTPS, `10061` admin | [latest](https://github.com/monk-eee/azcrate/releases/latest) |
+| **[Azforge](https://github.com/monk-eee/azforge)** | GitHub and Azure Repos (Git smart HTTP and APIs) | `10070` Git and APIs, `10071` admin | [latest](https://github.com/monk-eee/azforge/releases/latest) |
+| **[Azredit](https://github.com/monk-eee/azredit)** | Azure Cache for Redis (a Redis `6.0.20` fork in a Linux container, `ghcr.io/monk-eee/azredit`) | `6380` TLS; no admin port | [latest](https://github.com/monk-eee/azredit/releases/latest) |
 
 ## Use in CI (GitHub Actions & Azure DevOps)
 
@@ -247,7 +298,9 @@ Repository audits (Python 3.11+, stdlib only):
 uv run scripts/audit-docs.py
 uv run scripts/audit-file-size.py
 uv run scripts/audit-packages.py
-uv run scripts/test_audits.py
+uv run python -m unittest discover -s scripts -p "test_*.py"
+uv run python -m unittest discover -s packaging -p "test_*.py"
+uv run python -m unittest discover -s tests/differential -p "test_*.py"
 ```
 
 FSTOP source pack check (offline):

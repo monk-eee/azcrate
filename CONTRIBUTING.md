@@ -20,9 +20,21 @@ cargo deny --all-features --locked check
 uv run scripts/audit-docs.py
 uv run scripts/audit-file-size.py
 uv run scripts/audit-packages.py
-uv run scripts/test_audits.py
+uv run python -m unittest discover -s scripts -p "test_*.py"
+uv run python -m unittest discover -s packaging -p "test_*.py"
+uv run python -m unittest discover -s tests/differential -p "test_*.py"
 fstop pack check fstop --json
 ```
+
+## Replaying documented commands
+
+A `console` block whose line before the fence is `<!-- replay -->` is checked against the build. CI replays every marked block after the Rust tests on each system it checks, using Azuniverse's shared [`replay-docs.py`](https://github.com/monk-eee/azuniverse/blob/242d415a8dc68de64cd3573f4098f30339ea68f6/scripts/replay-docs.py) pinned to a commit ([Azuniverse ADR-0032](https://github.com/monk-eee/azuniverse/blob/242d415a8dc68de64cd3573f4098f30339ea68f6/docs/adr.d/0032-replay-documented-commands-in-every-product.md)). A line starting `$ ` is a command and the lines after it are its output; `[..]` matches any text within a line, a line of `...` any number of lines, and `[version]` the workspace version. Only `azcrate` and loopback `curl` run, without a shell. [replay.toml](replay.toml) names the binary and the lines on which `serve` announces its ports and becomes ready. When a block fails, correct the page, not the product. To replay locally from the repository root:
+
+```sh
+uv run https://raw.githubusercontent.com/monk-eee/azuniverse/242d415a8dc68de64cd3573f4098f30339ea68f6/scripts/replay-docs.py --repo-root .
+```
+
+To skip the build, pass `--binary target/debug/azcrate`; otherwise the script runs `cargo build --locked`. Don't copy the script into this repository; move the pin in this section and in [rust.yml](.github/workflows/rust.yml) to take a fix.
 
 ## PR checklist
 

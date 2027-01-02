@@ -1,0 +1,19 @@
+# Replays the `<!-- replay -->` console blocks in this repository's pages against the
+# workspace build with Azuniverse's shared scripts/replay-docs.py (Azuniverse ADR-0032).
+program = "azcrate"
+package = "azcrate"
+env_prefix = "AZCRATE_"
+host_subcommands = ["serve"]
+# `serve` is ready once it has said where the admin token is, its last startup line.
+ready = '^azcrate admin token (file|variable): '
+
+# The OCI Distribution v2 and ACR data plane, HTTPS unless --allow-insecure-http.
+[[ports]]
+port = 10060
+announce = '^azcrate data plane: https?://[^:/]+:(\d+)/?$'
+flag = "--port"
+
+[[ports]]
+port = 10061
+announce = '^azcrate admin: http://[^:/]+:(\d+)/?$'
+flag = "--admin-port"

@@ -21,5 +21,5 @@ for Azcrate.
 - Keep `fstop/pack.yaml` declarative and verified offline with
   `fstop pack check fstop --json`.
 - Require `Live OCI, ACR, and ORAS integration (Distribution 3.0.0)` and the
-  Linux/Windows Rust/audit checks on `main`; macOS checks run nightly, on PRs
-  labelled `mac`, and on tags.
+  Linux/Windows Rust/audit checks on `main`; macOS checks run nightly on `main`,
+  on PRs labelled `mac`, and in the Rust checks of a release preview.
