@@ -11,6 +11,8 @@ All notable changes to Azcrate are documented in this file.
   `replay-docs.py` and a new [replay.toml](replay.toml); see
   [CONTRIBUTING](CONTRIBUTING.md#replaying-documented-commands) (Azuniverse ADR-0032).
   The README's `azcrate serve` block is replayed too.
+- `azcrate.exe` has Windows version details. Its product name, version, description and
+  copyright now show in Windows and in code-signing checks; see [Releasing](CONTRIBUTING.md#releasing).
 
 ### Fixed
 
