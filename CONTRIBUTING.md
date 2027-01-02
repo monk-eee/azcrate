@@ -94,3 +94,12 @@ pull request.
    token is stored. `auth_mode: bootstrap_token` is only for creating a new crate: add a
    short-lived `CARGO_REGISTRY_TOKEN` to the `release` environment, publish, register Trusted
    Publishing for the crate, then delete the secret and revoke the token.
+
+`azcrate.exe` carries a Windows version resource, which code signing and Windows security
+tools read. The [build script](crates/azcrate/build.rs) embeds it for Windows targets only,
+using [`winresource`](https://crates.io/crates/winresource) and the resource compiler of the
+Windows SDK. It takes the file and product versions from the crate version and the company
+and copyright from `crates/azcrate/LICENSE-MIT`, so they can't drift. The
+[`version_resource` test](crates/azcrate/tests/version_resource.rs) reads them back from the
+built executable in the Windows leg of CI. To check a downloaded executable, run
+`(Get-Item azcrate.exe).VersionInfo | Format-List` in PowerShell.
